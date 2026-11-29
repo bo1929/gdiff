@@ -44,7 +44,7 @@ static int run(int argc, char** argv)
   auto& sc_info = *app.add_subcommand("info", "Show metadata for all sketches in a container");
   auto& sc_merge = *app.add_subcommand("merge", "Merge containers into a joint one");
   // A debugging aid for plots (see test/trace/), not part of the documented interface: hidden from --help.
-  auto& sc_trace = *app.add_subcommand("trace", "Print per-bin scan statistics of a query against one reference");
+  auto& sc_trace = *app.add_subcommand("trace", "Print per-bin scan statistics of queries against each sketch");
   sc_trace.group("");
 
   SketchSC gdiff_sketch(sc_sketch);

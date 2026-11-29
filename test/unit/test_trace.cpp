@@ -47,9 +47,10 @@ namespace {
     return fields;
   }
 
-  // A trace table: header, then rows. `#` lines (there should be none) are skipped.
+  // A trace table: the `# thresholds` line, the header, then rows. Other `#` lines are skipped.
   struct table_t
   {
+    std::string comment;
     row_t header;
     std::vector<row_t> rows;
 
@@ -72,6 +73,7 @@ namespace {
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
+      if (line.rfind("# thresholds", 0) == 0) t.comment = line;
       if (line.empty() || line[0] == '#') continue;
       if (t.header.empty()) {
         t.header = split_tabs(line);
@@ -178,6 +180,36 @@ namespace {
     return (enmers + (uint64_t(1) << bin_shift) - 1) >> bin_shift;
   }
 
+  // The rows of `t` whose column `name` equals `value`.
+  table_t select_rows(const table_t& t, const std::string& name, const std::string& value)
+  {
+    table_t out;
+    out.comment = t.comment;
+    out.header = t.header;
+    for (size_t r = 0; r < t.rows.size(); ++r)
+      if (t.str(r, name) == value) out.rows.push_back(t.rows[r]);
+    return out;
+  }
+
+  void write_table(const fs::path& path, const table_t& t)
+  {
+    std::ofstream out(path);
+    const auto put_row = [&](const row_t& row) {
+      for (size_t i = 0; i < row.size(); ++i)
+        out << (i ? "\t" : "") << row[i];
+      out << '\n';
+    };
+    if (!t.comment.empty()) out << t.comment << '\n';
+    put_row(t.header);
+    for (const row_t& row : t.rows)
+      put_row(row);
+  }
+
+  std::string sketch_name(const fs::path& container, uint32_t i)
+  {
+    return Container(container.string()).open(i, SketchLoad::Buckets).get_rname();
+  }
+
 } // namespace
 
 TEST_SUITE("trace")
@@ -187,22 +219,33 @@ TEST_CASE("table shape, coordinates and counts" * doctest::skip(!trace_cli_avail
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const std::string out = gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.3 0.01 --seq trace_q"));
+  const std::string out = gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.3 0.01"));
   REQUIRE_FALSE(out.empty());
-  CHECK(out.find('#') == std::string::npos); // a pure table: no provenance or metadata lines
-  const table_t t = parse_table(out);
+  // The only comment is the thresholds, in the order given, ahead of the header.
+  CHECK(out.rfind("# thresholds\t0.3\t0.01\nseq\t", 0) == 0);
+  CHECK(std::count(out.begin(), out.end(), '#') == 1);
+  const table_t all = parse_table(out);
 
-  // Lanes are sorted by distance, whatever order they were given in.
-  const row_t expected{"seq", "start", "end", "skip", "n_valid", "h0", "h1", "h2", "h3", "n_miss", "d_seq",
-                       "d_roll", "C_0.01", "C_0.3", "S_0.01", "S_0.3"};
-  CHECK(t.header == expected);
+  // One numbered lane per threshold.
+  const row_t expected{"seq",    "start",  "end",    "reference", "skip",   "n_valid", "h0", "h1", "h2",
+                       "h3",     "n_miss", "d_seq",  "d_roll",    "C1",     "C2",      "S1", "S2"};
+  CHECK(all.header == expected);
+  for (const row_t& r : all.rows)
+    CHECK(r.size() == all.header.size());
+
+  // Every sequence, in file order, against the one sketch.
+  const table_t t = select_rows(all, "seq", "trace_q");
+  const table_t n = select_rows(all, "seq", "trace_n");
   REQUIRE(t.rows.size() == nbins_of(k_qlen, 3));
-  for (const row_t& r : t.rows)
-    CHECK(r.size() == t.header.size());
+  CHECK(all.rows.size() == t.rows.size() + n.rows.size());
+  CHECK(all.str(0, "seq") == "trace_q");
+  CHECK(all.str(all.rows.size() - 1, "seq") == "trace_n");
+  const std::string ref_name = sketch_name(fx.ref, 0);
+  for (size_t r = 0; r < all.rows.size(); ++r)
+    CHECK(all.str(r, "reference") == ref_name);
 
   uint64_t valid_total = 0;
   for (size_t r = 0; r < t.rows.size(); ++r) {
-    CHECK(t.str(r, "seq") == "trace_q");
     CHECK(t.num(r, "start") == doctest::Approx(1.0 + 8.0 * static_cast<double>(r)));
     uint64_t classes = 0;
     for (const char* c : {"h0", "h1", "h2", "h3", "n_miss"})
@@ -215,20 +258,33 @@ TEST_CASE("table shape, coordinates and counts" * doctest::skip(!trace_cli_avail
   CHECK(std::isfinite(t.num(0, "d_seq")));
   CHECK(t.str(0, "d_roll") == "NA"); // the -l window does not fit at the start
   CHECK(std::isfinite(t.num(t.rows.size() / 6, "d_roll"))); // well inside the first, similar block
+
+  // The 200 N run breaks the bins it covers; the clean sequence has none.
+  size_t q_skips = 0;
+  size_t n_skips = 0;
+  for (size_t r = 0; r < t.rows.size(); ++r)
+    q_skips += t.str(r, "skip") == "1";
+  for (size_t r = 0; r < n.rows.size(); ++r)
+    n_skips += n.str(r, "skip") == "1";
+  CHECK(q_skips == 0);
+  CHECK(n_skips > 0);
 }
 
 TEST_CASE("derivative columns end at the whole-sequence derivative" * doctest::skip(!trace_cli_available()))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const table_t t = parse_table(gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.01 0.3 --seq trace_q")));
+  const table_t t =
+    select_rows(parse_table(gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.3 0.01"))), "seq", "trace_q");
   REQUIRE_FALSE(t.rows.empty());
 
   const Sketch sk = Container(fx.ref.string()).open(0, SketchLoad::Buckets);
   const uint32_t th = 3;
   const double d_seq = t.num(0, "d_seq");
   const size_t last = t.rows.size() - 1;
-  for (const double lane : {0.01, 0.3}) {
+  const std::vector<double> lanes{0.3, 0.01}; // lane i is the i-th threshold given, not the i-th smallest
+  for (size_t i = 0; i < lanes.size(); ++i) {
+    const double lane = lanes[i];
     const LLH<double> llhf(sk.get_k(), sk.get_h(), sk.get_rho(), th, lane, true, sk.get_spurious_f(th));
     double f = 0.0;
     double s = 0.0;
@@ -241,12 +297,12 @@ TEST_CASE("derivative columns end at the whole-sequence derivative" * doctest::s
       f += t.num(r, "n_miss") * llhf.get_fdc();
       s += t.num(r, "n_miss") * llhf.get_sdc();
     }
-    const std::string label = lane == 0.01 ? "0.01" : "0.3";
+    const std::string label = std::to_string(i + 1);
     // C is oriented so that a candidate interval is a drop: the sign flips above d_seq.
     const double expected_c = lane > d_seq ? -f : f;
     CHECK(std::abs(expected_c) > 100.0);
-    CHECK(t.num(last, "C_" + label) == doctest::Approx(expected_c).epsilon(1e-5));
-    CHECK(t.num(last, "S_" + label) == doctest::Approx(s).epsilon(1e-5));
+    CHECK(t.num(last, "C" + label) == doctest::Approx(expected_c).epsilon(1e-5));
+    CHECK(t.num(last, "S" + label) == doctest::Approx(s).epsilon(1e-5));
   }
 }
 
@@ -255,9 +311,9 @@ TEST_CASE("d_roll at -b 0 equals roll -s 1 on the matching window" * doctest::sk
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
   constexpr uint64_t tau = 300;
-  const table_t t = parse_table(gdiff_stdout(
-    trace_args(fx, "-l 300 -b 0 --thresholds 0.05 --seq trace_q --region 30000 30200")));
-  REQUIRE(t.rows.size() > 100);
+  const table_t t =
+    select_rows(parse_table(gdiff_stdout(trace_args(fx, "-l 300 -b 0 --thresholds 0.05"))), "seq", "trace_q");
+  REQUIRE(t.rows.size() == k_qlen - k_k + 1);
 
   const std::string roll_out = gdiff_stdout("roll " + fx.query.string() + " " + fx.ref.string() + " -l 300 -s 1");
   REQUIRE_FALSE(roll_out.empty());
@@ -274,8 +330,11 @@ TEST_CASE("d_roll at -b 0 equals roll -s 1 on the matching window" * doctest::sk
   // A window of w bins starts (w - 1) / 2 bins before the row's bin.
   const uint64_t before = (tau - 1) / 2;
   size_t compared = 0;
+  size_t rows_seen = 0;
   for (size_t r = 0; r < t.rows.size(); ++r) {
     const uint64_t start = static_cast<uint64_t>(t.num(r, "start"));
+    if (start < 30000 || start > 30200) continue;
+    ++rows_seen;
     const auto it = roll_d.find(start - before);
     REQUIRE(it != roll_d.end());
     const double d = t.num(r, "d_roll");
@@ -286,99 +345,26 @@ TEST_CASE("d_roll at -b 0 equals roll -s 1 on the matching window" * doctest::sk
       ++compared;
     }
   }
+  CHECK(rows_seen > 100);
   CHECK(compared > 50);
 }
 
-TEST_CASE("--region keeps exactly the overlapping rows of the full trace" * doctest::skip(!trace_cli_available()))
+TEST_CASE("threads do not change the table" * doctest::skip(!trace_cli_available()))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const std::string base = "-l 400 -b 4 --thresholds 0.02 0.2 --seq trace_q";
-  const table_t full = parse_table(gdiff_stdout(trace_args(fx, base)));
-  const table_t part = parse_table(gdiff_stdout(trace_args(fx, base + " --region 50000 52000")));
-  REQUIRE_FALSE(part.rows.empty());
-  REQUIRE(part.rows.size() < full.rows.size());
-
-  std::vector<row_t> expected;
-  for (const row_t& r : full.rows) {
-    const uint64_t start = std::stoull(r[static_cast<size_t>(full.col("start"))]);
-    const uint64_t end = std::stoull(r[static_cast<size_t>(full.col("end"))]);
-    if (start <= 52000 && end >= 50000) expected.push_back(r);
-  }
-  CHECK(part.rows == expected);
-}
-
-TEST_CASE("--region accepts k/kb/m/mb suffixes" * doctest::skip(!trace_cli_available()))
-{
-  const fixture_t& fx = fixture();
-  REQUIRE(fx.ok);
-  const std::string base = "-l 400 -b 4 --thresholds 0.02 0.2 --seq trace_q";
-  const std::string plain = gdiff_stdout(trace_args(fx, base + " --region 50000 52000"));
-  REQUIRE_FALSE(plain.empty());
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 50kb 52kb")) == plain);
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 50K 52Kb")) == plain);
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 50.0k 52000bp")) == plain);
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 0.05m 0.052mb")) == plain);
-  // The list ends at the first non-coordinate, so --region may come before the positionals.
-  const std::string before = gdiff_stdout("trace --region 50kb 52kb " + fx.query.string() + " " + fx.ref.string() +
-                                          " -l 400 -b 4 --thresholds 0.02 0.2 --seq trace_q");
-  CHECK(before == plain);
-
-  // Not a whole number of bp, or not a number.
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 1.2345kb 3kb")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 1.5 3000")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 1x 3kb")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region kb 3kb")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, base + " --region 5kb")).empty());
-}
-
-TEST_CASE("--seq restricts to one sequence and sequences are independent" * doctest::skip(!trace_cli_available()))
-{
-  const fixture_t& fx = fixture();
-  REQUIRE(fx.ok);
-  const std::string base = "-l 400 -b 3 --thresholds 0.02 0.2";
-  const table_t all = parse_table(gdiff_stdout(trace_args(fx, base)));
-  const table_t q = parse_table(gdiff_stdout(trace_args(fx, base + " --seq trace_q")));
-  const table_t n = parse_table(gdiff_stdout(trace_args(fx, base + " --seq trace_n")));
-  REQUIRE_FALSE(q.rows.empty());
-  REQUIRE_FALSE(n.rows.empty());
-  CHECK(all.rows.size() == q.rows.size() + n.rows.size());
-
-  std::vector<row_t> joined = q.rows;
-  joined.insert(joined.end(), n.rows.begin(), n.rows.end());
-  CHECK(all.rows == joined);
-
-  // The 200 N run breaks the bins it covers; the clean sequence has none.
-  size_t q_skips = 0;
-  size_t n_skips = 0;
-  for (size_t r = 0; r < q.rows.size(); ++r)
-    q_skips += q.str(r, "skip") == "1";
-  for (size_t r = 0; r < n.rows.size(); ++r)
-    n_skips += n.str(r, "skip") == "1";
-  CHECK(q_skips == 0);
-  CHECK(n_skips > 0);
-}
-
-TEST_CASE("threads and -o do not change the table" * doctest::skip(!trace_cli_available()))
-{
-  const fixture_t& fx = fixture();
-  REQUIRE(fx.ok);
-  const std::string opts = " -l 400 -b 2 --thresholds 0.02 0.2 --seq trace_q";
+  const std::string opts = " -l 400 -b 2 --thresholds 0.02 0.2";
   const std::string one = gdiff_stdout("--num-threads 1 " + trace_args(fx, opts));
   const std::string four = gdiff_stdout("--num-threads 4 " + trace_args(fx, opts));
   REQUIRE_FALSE(one.empty());
   CHECK(one == four);
-
-  const fs::path file = test_util::path("trace_o.tsv");
-  REQUIRE(run_gdiff(trace_args(fx, opts) + " -o " + file.string(), test_util::path("trace_devnull.txt")));
-  CHECK(test_util::read_file(file) == one);
 }
 
 TEST_CASE("--thresholds before the positionals does not swallow them" * doctest::skip(!trace_cli_available()))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const std::string tail = "-l 400 -b 3 --seq trace_q";
+  const std::string tail = "-l 400 -b 3";
   const std::string after = gdiff_stdout(trace_args(fx, tail + " --thresholds 0.02 0.2"));
   const std::string before = gdiff_stdout("trace --thresholds 0.02 0.2 " + fx.query.string() + " " + fx.ref.string() + " " + tail);
   REQUIRE_FALSE(after.empty());
@@ -389,9 +375,10 @@ TEST_CASE("a strand-aware sketch gets strand columns and one row per strand" * d
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const table_t t = parse_table(gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.02 0.2 --seq trace_q", true)));
-  REQUIRE(t.col("strand") == 3);
-  REQUIRE(t.col("is_rc") == 4);
+  const table_t all = parse_table(gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.02 0.2", true)));
+  REQUIRE(all.col("strand") == 4);
+  REQUIRE(all.col("is_rc") == 5);
+  const table_t t = select_rows(all, "seq", "trace_q");
   CHECK(t.rows.size() == 2 * nbins_of(k_qlen, 3));
 
   size_t fw = 0;
@@ -410,51 +397,42 @@ TEST_CASE("a strand-aware sketch gets strand columns and one row per strand" * d
   CHECK(closer == fw);
 }
 
-TEST_CASE("-r picks a sketch by name or index" * doctest::skip(!trace_cli_available()))
+TEST_CASE("every sketch of the container is traced, named in the reference column" * doctest::skip(!trace_cli_available()))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const Container file(fx.two_refs.string());
-  REQUIRE(file.size() == 2);
-  const std::string name0 = file.open(0, SketchLoad::Buckets).get_rname();
-  const std::string name1 = file.open(1, SketchLoad::Buckets).get_rname();
-  const std::string base = "trace " + fx.query.string() + " " + fx.two_refs.string() + " -l 400 -b 3 --thresholds 0.02 --seq trace_q";
+  const std::string name0 = sketch_name(fx.two_refs, 0);
+  const std::string name1 = sketch_name(fx.two_refs, 1);
+  REQUIRE(name0 != name1);
+  const table_t all =
+    parse_table(gdiff_stdout("trace " + fx.query.string() + " " + fx.two_refs.string() + " -l 400 -b 3 --thresholds 0.02"));
+  const table_t first = select_rows(all, "reference", name0);
+  const table_t second = select_rows(all, "reference", name1);
+  const uint64_t per_ref = nbins_of(k_qlen, 3) + nbins_of(6200, 3);
+  REQUIRE(first.rows.size() == per_ref);
+  REQUIRE(second.rows.size() == per_ref);
+  CHECK(all.rows.size() == 2 * per_ref);
+  CHECK(all.str(0, "reference") == name0); // one block per sketch, in container order
+  CHECK(all.str(all.rows.size() - 1, "reference") == name1);
 
-  const std::string by_index = gdiff_stdout(base + " -r 0");
-  REQUIRE_FALSE(by_index.empty());
-  CHECK(gdiff_stdout(base + " -r " + name0) == by_index);
-  const std::string second = gdiff_stdout(base + " -r 1");
-  REQUIRE_FALSE(second.empty());
-  CHECK(second == gdiff_stdout(base + " -r " + name1));
-  CHECK(second != by_index); // the unrelated second genome gives a different trace
-  // Several sketches and no -r is ambiguous.
-  CHECK(gdiff_stdout(base).empty());
+  // trace_q copies the first genome, so only that block has a distance for it; the other genome is unrelated.
+  CHECK(select_rows(first, "seq", "trace_q").str(0, "d_seq") != select_rows(second, "seq", "trace_q").str(0, "d_seq"));
 }
 
 TEST_CASE("bad options fail" * doctest::skip(!trace_cli_available()))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const std::string ok = "-l 400 --thresholds 0.02 --seq trace_q";
+  const std::string ok = "-l 400 --thresholds 0.02";
   REQUIRE_FALSE(gdiff_stdout(trace_args(fx, ok)).empty());
 
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --seq trace_q")).empty());                        // no --thresholds
-  CHECK(gdiff_stdout(trace_args(fx, "--thresholds 0.02 --seq trace_q")).empty());             // no -l
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0 --seq trace_q")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.5 --seq trace_q")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.1 0.1 --seq trace_q")).empty());
-  const std::string close = gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.1234561 0.1234562 --region 1 100 --seq trace_q"));
-  CHECK(close.find("C_0.1234561\tC_0.1234562") != std::string::npos);
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09 --seq trace_q")).empty());
+  CHECK(gdiff_stdout(trace_args(fx, "-l 400")).empty());                // no --thresholds
+  CHECK(gdiff_stdout(trace_args(fx, "--thresholds 0.02")).empty());     // no -l
+  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0")).empty());
+  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.5")).empty());
+  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09")).empty());
   CHECK(gdiff_stdout(trace_args(fx, ok + " -b 17")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, ok + " --hdist-th 8")).empty());
-  CHECK_FALSE(gdiff_stdout(trace_args(fx, ok + " --region 10 100")).empty()); // fine with --seq
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.02 --region 10 100")).empty()); // --region needs --seq
-  CHECK(gdiff_stdout(trace_args(fx, ok + " --region 100 10")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, ok + " --region 0 10")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.02 --seq no_such_seq")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, ok + " -r 5")).empty());
-  CHECK(gdiff_stdout(trace_args(fx, ok + " -r no_such_sketch")).empty());
+  CHECK_FALSE(gdiff_stdout(trace_args(fx, ok + " -b 16")).empty());
 }
 
 TEST_CASE("trace is hidden from the top-level help" * doctest::skip(!trace_cli_available()))
@@ -465,86 +443,128 @@ TEST_CASE("trace is hidden from the top-level help" * doctest::skip(!trace_cli_a
   CHECK(help.find("trace") == std::string::npos);
 }
 
-TEST_CASE("gtrace.sh renders a trace" * doctest::skip(!trace_cli_available() || !gnuplot_available() ||
-                                                      !fs::exists("test/trace/gtrace.sh")))
+TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" * doctest::skip(!trace_cli_available() || !gnuplot_available() ||
+                                                                                      !fs::exists("test/trace/gtrace.sh")))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
-  const fs::path tsv = test_util::path("gtrace_in.tsv");
-  REQUIRE(run_gdiff(trace_args(fx, "-l 400 -b 4 --thresholds 0.02 0.2 --seq trace_q"), tsv));
-
-  const fs::path png = test_util::path("gtrace_a.png");
   const std::string quiet = " >/dev/null 2>&1";
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() +
-                       " --panels dist,deriv,sderiv,counts" + quiet).c_str()) == 0);
-  CHECK(fs::file_size(png) > 1000);
+  const auto ok = [&](const std::string& args) { return std::system(("test/trace/gtrace.sh " + args + quiet).c_str()) == 0; };
+  const auto same = [](const fs::path& a, const fs::path& b) { return test_util::read_file(a) == test_util::read_file(b); };
 
-  // The piped form, and running gdiff itself after `--`.
+  const fs::path tsv = test_util::path("gtrace_in.tsv");
+  REQUIRE(run_gdiff(trace_args(fx, "-l 400 -b 4 --thresholds 0.02 0.2"), tsv));
+  const table_t full = parse_table(test_util::read_file(tsv));
+
+  // From a file or stdin; PNG is 2800 pixels wide, PDF and SVG are vector.
+  const fs::path png = test_util::path("gtrace_a.png");
   const fs::path svg = test_util::path("gtrace_b.svg");
-  REQUIRE(std::system(("test/trace/gtrace.sh -o " + svg.string() + " < " + tsv.string() + quiet).c_str()) == 0);
+  const fs::path pdf = test_util::path("gtrace_c.pdf");
+  REQUIRE(ok(tsv.string() + " -o " + png.string()));
+  REQUIRE(ok("-o " + svg.string() + " < " + tsv.string()));
+  REQUIRE(ok(tsv.string() + " -o " + pdf.string()));
+  std::ifstream png_in(png, std::ios::binary);
+  unsigned char hdr[24] = {};
+  png_in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+  CHECK(((hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19]) == 2800);
   CHECK(fs::file_size(svg) > 1000);
-  const fs::path png2 = test_util::path("gtrace_c.png");
-  REQUIRE(std::system(("test/trace/gtrace.sh -o " + png2.string() + " --gdiff ./gdiff -- " + fx.query.string() + " " +
-                       fx.ref.string() + " -l 400 -b 4 --thresholds 0.02 0.2 --seq trace_q" + quiet).c_str()) == 0);
-  CHECK(fs::file_size(png2) > 1000);
+  CHECK(test_util::read_file(pdf).substr(0, 4) == "%PDF");
 
-  // PNG is rendered at --scale times the logical size (width 1400 by default, doubled), PDF is vector.
-  const auto png_width = [](const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    unsigned char hdr[24] = {};
-    in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-    return (static_cast<uint32_t>(hdr[16]) << 24) | (static_cast<uint32_t>(hdr[17]) << 16) |
-           (static_cast<uint32_t>(hdr[18]) << 8) | static_cast<uint32_t>(hdr[19]);
-  };
-  CHECK(png_width(png) == 2800);
-  const fs::path png1 = test_util::path("gtrace_d.png");
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png1.string() + " --scale 1 --font 16" + quiet).c_str()) == 0);
-  CHECK(png_width(png1) == 1400);
-  const fs::path pdf = test_util::path("gtrace_e.pdf");
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + pdf.string() + quiet).c_str()) == 0);
-  std::ifstream pdf_in(pdf, std::ios::binary);
-  std::string pdf_magic(4, '\0');
-  pdf_in.read(pdf_magic.data(), 4);
-  CHECK(pdf_magic == "%PDF");
+  // Each filter gives the plot of a table already reduced to those rows (the first reference and
+  // sequence are the default).
+  const table_t q_rows = select_rows(full, "seq", "trace_q");
+  const fs::path by_default = test_util::path("gtrace_d.png");
+  REQUIRE(ok(tsv.string() + " --seq trace_q -o " + by_default.string()));
+  CHECK(same(png, by_default));
 
-  // Symlog derivative axes: the rebased C and S start at 0 and go negative, which a plain log cannot draw.
-  const fs::path sym = test_util::path("gtrace_f.png");
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + sym.string() +
-                       " --scale 1 --deriv-scale symlog --panels deriv,sderiv" + quiet).c_str()) == 0);
-  CHECK(fs::file_size(sym) > 1000);
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + sym.string() +
-                       " --scale 1 --deriv-scale symlog --linthresh 5e3 --lanes 2" + quiet).c_str()) == 0);
+  table_t pre;
+  pre.comment = full.comment;
+  pre.header = full.header;
+  for (const row_t& r : q_rows.rows) {
+    const uint64_t start = std::stoull(r[static_cast<size_t>(full.col("start"))]);
+    const uint64_t end = std::stoull(r[static_cast<size_t>(full.col("end"))]);
+    if (start <= 52000 && end >= 50000) pre.rows.push_back(r);
+  }
+  REQUIRE(pre.rows.size() > 10);
+  const fs::path pre_tsv = test_util::path("gtrace_pre.tsv");
+  write_table(pre_tsv, pre);
+  const fs::path pre_png = test_util::path("gtrace_pre.png");
+  const fs::path kb_png = test_util::path("gtrace_kb.png");
+  const fs::path bp_png = test_util::path("gtrace_bp.png");
+  const fs::path other_png = test_util::path("gtrace_other.png");
+  REQUIRE(ok(pre_tsv.string() + " -o " + pre_png.string()));
+  REQUIRE(ok(tsv.string() + " --seq trace_q --region 50kb 52kb -o " + kb_png.string()));
+  REQUIRE(ok(tsv.string() + " --seq trace_q --region 50000 52000 -o " + bp_png.string()));
+  REQUIRE(ok(tsv.string() + " --seq trace_q --region 10kb 12kb -o " + other_png.string()));
+  CHECK(same(pre_png, kb_png));
+  CHECK(same(pre_png, bp_png));
+  CHECK_FALSE(same(pre_png, other_png));
 
-  // --region, in bp or kb, gives the same plot whether gtrace.sh filters a full table or has gdiff compute
-  // only the region; it needs --seq and a valid range.
-  const fs::path zoom_a = test_util::path("gtrace_g.png");
-  const fs::path zoom_b = test_util::path("gtrace_h.png");
-  const fs::path zoom_c = test_util::path("gtrace_i.png");
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + zoom_a.string() +
-                       " --scale 1 --seq trace_q --region 50kb 52kb" + quiet).c_str()) == 0);
-  REQUIRE(std::system(("test/trace/gtrace.sh -o " + zoom_b.string() + " --scale 1 --seq trace_q --region 50000-52000 --gdiff ./gdiff -- " +
-                       fx.query.string() + " " + fx.ref.string() + " -l 400 -b 4 --thresholds 0.02 0.2" + quiet).c_str()) == 0);
-  REQUIRE(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + zoom_c.string() +
-                       " --scale 1 --seq trace_q --region 50.0kb-52kb" + quiet).c_str()) == 0);
-  CHECK(fs::file_size(zoom_a) > 1000);
-  CHECK(test_util::read_file(zoom_a) == test_util::read_file(zoom_b));
-  CHECK(test_util::read_file(zoom_a) == test_util::read_file(zoom_c));
-  const std::string gtrace_in = "test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string();
-  CHECK(std::system((gtrace_in + " --region 50kb 52kb" + quiet).c_str()) != 0);                       // no --seq
-  CHECK(std::system((gtrace_in + " --seq trace_q --region 52kb 50kb" + quiet).c_str()) != 0);       // START > END
-  CHECK(std::system((gtrace_in + " --seq trace_q --region 1.2345kb 3kb" + quiet).c_str()) != 0);    // not whole bp
-  CHECK(std::system((gtrace_in + " --seq trace_q --region 50kb" + quiet).c_str()) != 0);            // END missing
-  CHECK(std::system((gtrace_in + " --seq trace_q --region 900kb 950kb" + quiet).c_str()) != 0);     // outside the table
+  const fs::path n_tsv = test_util::path("gtrace_n.tsv");
+  write_table(n_tsv, select_rows(full, "seq", "trace_n"));
+  const fs::path n_pre = test_util::path("gtrace_n_pre.png");
+  const fs::path n_sel = test_util::path("gtrace_n_sel.png");
+  REQUIRE(ok(n_tsv.string() + " -o " + n_pre.string()));
+  REQUIRE(ok(tsv.string() + " --seq trace_n -o " + n_sel.string()));
+  CHECK(same(n_pre, n_sel));
 
-  // Unknown sequences and panels, and bad scale, font or symlog values, are refused.
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --deriv-scale log" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --linthresh 0" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --linthresh x" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --seq nope" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --panels nope" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --scale 0" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --scale big" + quiet).c_str()) != 0);
-  CHECK(std::system(("test/trace/gtrace.sh -i " + tsv.string() + " -o " + png.string() + " --font 2" + quiet).c_str()) != 0);
+  // --ref picks one sketch of several.
+  const fs::path two_tsv = test_util::path("gtrace_two.tsv");
+  REQUIRE(run_gdiff("trace " + fx.query.string() + " " + fx.two_refs.string() + " -l 400 -b 4 --thresholds 0.02 0.2", two_tsv));
+  const std::string name0 = sketch_name(fx.two_refs, 0);
+  const table_t two = parse_table(test_util::read_file(two_tsv));
+  const fs::path ref0_tsv = test_util::path("gtrace_ref0.tsv");
+  write_table(ref0_tsv, select_rows(select_rows(two, "reference", name0), "seq", "trace_q"));
+  const fs::path ref0_pre = test_util::path("gtrace_ref0_pre.png");
+  const fs::path ref0_sel = test_util::path("gtrace_ref0_sel.png");
+  REQUIRE(ok(ref0_tsv.string() + " -o " + ref0_pre.string()));
+  REQUIRE(ok(two_tsv.string() + " --ref " + name0 + " --seq trace_q -o " + ref0_sel.string()));
+  CHECK(same(ref0_pre, ref0_sel));
+
+  // A strand-aware table has both strands; only the closer one is drawn.
+  const fs::path sa_tsv = test_util::path("gtrace_sa.tsv");
+  REQUIRE(run_gdiff(trace_args(fx, "-l 400 -b 4 --thresholds 0.02 0.2", true), sa_tsv));
+  const table_t sa = select_rows(parse_table(test_util::read_file(sa_tsv)), "seq", "trace_q");
+  table_t closer = sa;
+  closer.rows.clear();
+  for (size_t r = 0; r < sa.rows.size(); ++r)
+    if (sa.str(r, "strand") == "+") closer.rows.push_back(sa.rows[r]);
+  REQUIRE(closer.rows.size() == sa.rows.size() / 2);
+  const fs::path sa_pre_tsv = test_util::path("gtrace_sa_pre.tsv");
+  write_table(sa_pre_tsv, closer);
+  const fs::path sa_pre = test_util::path("gtrace_sa_pre.png");
+  const fs::path sa_sel = test_util::path("gtrace_sa_sel.png");
+  REQUIRE(ok(sa_pre_tsv.string() + " -o " + sa_pre.string()));
+  REQUIRE(ok(sa_tsv.string() + " --seq trace_q -o " + sa_sel.string()));
+  CHECK(same(sa_pre, sa_sel));
+
+  // The `# thresholds` line labels the lanes, in the order it lists them.
+  table_t relabeled = full;
+  relabeled.comment = "# thresholds\t0.2\t0.02";
+  const fs::path relabeled_tsv = test_util::path("gtrace_relabeled.tsv");
+  const fs::path relabeled_png = test_util::path("gtrace_relabeled.png");
+  write_table(relabeled_tsv, relabeled);
+  REQUIRE(ok(relabeled_tsv.string() + " -o " + relabeled_png.string()));
+  CHECK_FALSE(same(png, relabeled_png));
+
+  // A missing or mismatched thresholds line, unknown names, an empty region, bad coordinates, options
+  // and files are refused.
+  for (const char* comment : {"", "# thresholds\t0.02", "# thresholds\t0.02\t0.2\t0.3"}) {
+    table_t bad = full;
+    bad.comment = comment;
+    const fs::path bad_tsv = test_util::path("gtrace_bad.tsv");
+    write_table(bad_tsv, bad);
+    CHECK_FALSE(ok(bad_tsv.string() + " -o " + png.string()));
+  }
+  const std::string in = tsv.string() + " -o " + png.string();
+  CHECK_FALSE(ok(in + " --seq nope"));
+  CHECK_FALSE(ok(in + " --ref nope"));
+  CHECK_FALSE(ok(in + " --seq trace_q --region 900kb 950kb"));
+  CHECK_FALSE(ok(in + " --region x 5kb"));
+  CHECK_FALSE(ok(in + " --region 5kb"));
+  CHECK_FALSE(ok(in + " --bogus"));
+  CHECK_FALSE(ok(tsv.string() + " -o " + test_util::path("gtrace_bad.jpg").string()));
+  CHECK_FALSE(ok(test_util::path("gtrace_missing.tsv").string() + " -o " + png.string()));
 }
 
 } // TEST_SUITE

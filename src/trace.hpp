@@ -9,22 +9,11 @@
 #include "sketch.hpp"
 #include "tpool.hpp"
 #include <filesystem>
-#include <fstream>
-#include <iostream>
 
 class TraceSC
 {
 public:
-  struct trace_opts
-  {
-    uint64_t tau = 0;
-    uint64_t bin_shift = 3;
-    uint32_t hdist_th = 3;
-    vec<double> thresholds_v;
-  };
-
   explicit TraceSC(CLI::App& sc);
-  bool validate_configuration();
   void trace();
 
 private:
@@ -36,30 +25,22 @@ private:
     double d_seq;
   };
 
-  uint32_t resolve_reference(const Container& file) const;
+  bool validate_configuration();
   void write_header(std::ostream& os, bool canonical) const;
   void trace_sequence(const qseq_t& query, const Sketch& sketch, const LLH<cmlane_t>& llhf, ThreadPool& pool);
-  void write_strand(const qseq_t& query,
-                    const Sketch& sketch,
-                    const LLH<cmlane_t>& llhf,
-                    const strand_view_t& view,
-                    uint64_t enmers,
-                    uint64_t row_lo,
-                    uint64_t row_hi,
-                    ThreadPool& pool) const;
+  void write_per_strand(const qseq_t& query,
+                        const Sketch& sketch,
+                        const LLH<cmlane_t>& llhf,
+                        const strand_view_t& view,
+                        uint64_t enmers,
+                        ThreadPool& pool) const;
 
   std::filesystem::path query_path;
   std::filesystem::path sketch_path;
-  std::filesystem::path output_path;
-  std::ofstream output_file;
-  std::ostream* output_stream = &std::cout;
-  str reference;
-  str seq_name;
-  vec<str> region_text_v;
-  vec<uint64_t> region_v;
-  vec<double> thresholds_sorted_v;
-  vec<str> lane_labels_v;
-  trace_opts opts;
+  uint64_t tau = 0;
+  uint64_t bin_shift = 3;
+  uint32_t hdist_th = 0;
+  vec<double> thresholds_v;
 };
 
 #endif
