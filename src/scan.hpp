@@ -1,7 +1,7 @@
 #ifndef _SCAN_HPP
 #define _SCAN_HPP
 
-#include "intext.hpp"
+#include "llh.hpp"
 #include "sketch.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -224,19 +224,6 @@ struct swindow_counts_t
   }
 
   inline void skip_mer(uint64_t /*bin*/) const noexcept {}
-};
-
-template<typename T>
-struct intext_agg_t
-{
-  IntExt<T>& fw;
-  IntExt<T>* rc;
-  inline void operator()(uint64_t bin, uint32_t hd, bool is_rc) const { (is_rc ? *rc : fw).aggregate_mer(hd, bin); }
-  inline void skip_mer(uint64_t bin) const
-  {
-    fw.skip_mer(bin);
-    if (rc) rc->skip_mer(bin);
-  }
 };
 
 #endif

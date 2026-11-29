@@ -8,34 +8,26 @@
 
 TEST_SUITE("gamma significance") {
 
-TEST_CASE("apply_gamma_significance reads the p-value off the fitted gamma") {
+TEST_CASE("gamma_pvalue reads the p-value off the fitted gamma") {
   gamma_fit_t fit;
   fit.shape = 4.0;
   fit.scale = 0.02;
   const boost::math::gamma_distribution<double> gamma(fit.shape, fit.scale);
 
   const double median = boost::math::median(gamma);
-  record_t med(0, 32, interval_t{1, 20}, false, median, 0);
-  apply_gamma_significance(med, fit);
-  CHECK(med.p_gamma == doctest::Approx(1.0)); // the median sits in both tails
+  CHECK(gamma_pvalue(median, fit) == doctest::Approx(1.0)); // the median sits in both tails
 
   // Both tails land on the same scale: an unusually similar record and an unusually divergent
   // one are scored alike.
-  record_t low(0, 32, interval_t{1, 20}, false, boost::math::quantile(gamma, 1e-4), 0);
-  apply_gamma_significance(low, fit);
-  CHECK(low.p_gamma == doctest::Approx(2e-4).epsilon(0.02));
-  record_t high(0, 32, interval_t{1, 20}, false, boost::math::quantile(gamma, 1.0 - 1e-4), 0);
-  apply_gamma_significance(high, fit);
-  CHECK(high.p_gamma == doctest::Approx(2e-4).epsilon(0.02));
+  const double low = boost::math::quantile(gamma, 1e-4);
+  const double high = boost::math::quantile(gamma, 1.0 - 1e-4);
+  CHECK(gamma_pvalue(low, fit) == doctest::Approx(2e-4).epsilon(0.02));
+  CHECK(gamma_pvalue(high, fit) == doctest::Approx(2e-4).epsilon(0.02));
 
   // No usable fit, or no distance: the row stays untested.
   const gamma_fit_t no_fit;
-  record_t untested(0, 32, interval_t{1, 20}, false, 0.1, 0);
-  apply_gamma_significance(untested, no_fit);
-  CHECK(std::isnan(untested.p_gamma));
-  record_t unmapped(0, 32, interval_t{1, 20}, false, nanx(), 0);
-  apply_gamma_significance(unmapped, fit);
-  CHECK(std::isnan(unmapped.p_gamma));
+  CHECK(std::isnan(gamma_pvalue(0.1, no_fit)));
+  CHECK(std::isnan(gamma_pvalue(nanx(), fit)));
 }
 
 } // TEST_SUITE
@@ -221,9 +213,7 @@ TEST_CASE("the fit carries the floor spike separately and keeps the gamma on the
 
   // The hurdle is a distribution over the whole domain, so it also scores records: one at the floor
   // sits in the spike's mass.
-  record_t r(0, 100, interval_t{1, 50}, false, floor_d, 0);
-  apply_gamma_significance(r, fit);
-  CHECK(r.p_gamma == doctest::Approx(2.0 * fit.p0).epsilon(0.02));
+  CHECK(gamma_pvalue(floor_d, fit) == doctest::Approx(2.0 * fit.p0).epsilon(0.02));
 }
 
 TEST_CASE("the hurdle anchors at the physical floor when the sample minimum is above it")
@@ -238,10 +228,10 @@ TEST_CASE("the hurdle anchors at the physical floor when the sample minimum is a
   CHECK(fit.p0 == doctest::Approx(0.0));
   CHECK(fit.shape > 0.0);
 
-  vec<double> th, pi;
-  REQUIRE(level_thresholds(sample, {0.1}, th, pi, 10, nullptr, floor_d));
-  REQUIRE(!th.empty());
-  CHECK(th.front() > floor_d);
+  const auto result = level_thresholds(sample, {0.1}, 10, floor_d);
+  REQUIRE(result.skip.empty());
+  REQUIRE(!result.thresholds_v.empty());
+  CHECK(result.thresholds_v.front().distance > floor_d);
 }
 
 TEST_CASE("map skips gamma thresholds outside the distance model domain")
@@ -250,18 +240,16 @@ TEST_CASE("map skips gamma thresholds outside the distance model domain")
   for (size_t i = 0; i < 1000; ++i)
     pool.push_back(0.01 + 0.0008 * static_cast<double>(i));
 
-  gamma_fit_t fit;
-  vec<double> thresholds, pi;
   const vec<double> levels{0.01, 0.001, 0.0001};
-  REQUIRE(level_thresholds(pool, levels, thresholds, pi, 10, &fit, 1e-9));
-  const boost::math::gamma_distribution<double> model(fit.shape, fit.scale);
+  const auto result = level_thresholds(pool, levels, 10, 1e-9);
+  REQUIRE(result.skip.empty());
+  const boost::math::gamma_distribution<double> model(result.fit.shape, result.fit.scale);
   REQUIRE(boost::math::quantile(model, 1.0 - levels.back()) > UB);
-  REQUIRE(!thresholds.empty());
-  REQUIRE(thresholds.size() == pi.size());
-  for (size_t i = 0; i < thresholds.size(); ++i) {
-    CHECK(is_valid_distance(thresholds[i]));
+  REQUIRE(!result.thresholds_v.empty());
+  for (const auto& threshold : result.thresholds_v) {
+    CHECK(is_valid_distance(threshold.distance));
     // Only the lower tails lie inside the model domain for this pool.
-    CHECK(thresholds[i] == doctest::Approx(boost::math::quantile(model, pi[i])));
+    CHECK(threshold.distance == doctest::Approx(boost::math::quantile(model, threshold.pi)));
   }
 }
 
@@ -276,18 +264,18 @@ TEST_CASE("a level inside the floor mass loses only its lower threshold, and the
   for (size_t i = 0; i < n - (n / 5); ++i)
     pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / static_cast<double>(n - (n / 5))));
 
-  vec<double> th, pi;
-  level_report_t report;
-  REQUIRE(level_thresholds(pool, {0.1, 0.3}, th, pi, 10, nullptr, floor_d, &report));
-  REQUIRE(report.drops_v.size() == 1);
-  CHECK(report.drops_v[0].low);
-  CHECK(report.drops_v[0].pi == doctest::Approx(0.1));
-  CHECK(report.drops_v[0].reason.find("floor mass") != std::string::npos);
-  CHECK(report.skip.empty());
-  // Both upper thresholds and the 0.3 lower one are placed: pi 0.3, 0.1 above and 0.3 below.
-  REQUIRE(th.size() == 3);
-  CHECK(pi.front() == doctest::Approx(0.3));
-  CHECK(std::is_sorted(th.begin(), th.end()));
+  const auto result = level_thresholds(pool, {0.1, 0.3}, 10, floor_d);
+  REQUIRE(result.skip.empty());
+  REQUIRE(result.drops_v.size() == 1);
+  CHECK(result.drops_v[0].low);
+  CHECK(result.drops_v[0].pi == doctest::Approx(0.1));
+  CHECK(result.drops_v[0].reason.find("floor mass") != std::string::npos);
+  // Both upper thresholds and the 0.3 lower one are placed.
+  const auto& thresholds = result.thresholds_v;
+  REQUIRE(thresholds.size() == 3);
+  CHECK(thresholds.front().pi == doctest::Approx(0.3));
+  CHECK(thresholds[0].distance < thresholds[1].distance);
+  CHECK(thresholds[1].distance < thresholds[2].distance);
 }
 
 TEST_CASE("a level is the tail probability on each side, undivided")
@@ -296,29 +284,29 @@ TEST_CASE("a level is the tail probability on each side, undivided")
   vec<double> pool;
   for (size_t i = 0; i < 1000; ++i)
     pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / 1000.0));
-  vec<double> th, pi;
-  gamma_fit_t fit;
-  REQUIRE(level_thresholds(pool, {0.05}, th, pi, 10, &fit, 1e-9));
-  REQUIRE(th.size() == 2);
-  const boost::math::gamma_distribution<double> model(fit.shape, fit.scale);
-  CHECK(th[0] == doctest::Approx(boost::math::quantile(model, 0.05)));
-  CHECK(th[1] == doctest::Approx(boost::math::quantile(model, 0.95)));
-  CHECK(pi[0] == doctest::Approx(0.05));
-  CHECK(pi[1] == doctest::Approx(0.05));
+  const auto result = level_thresholds(pool, {0.05}, 10, 1e-9);
+  REQUIRE(result.skip.empty());
+  const auto& thresholds = result.thresholds_v;
+  REQUIRE(thresholds.size() == 2);
+  const boost::math::gamma_distribution<double> model(result.fit.shape, result.fit.scale);
+  CHECK(thresholds[0].distance == doctest::Approx(boost::math::quantile(model, 0.05)));
+  CHECK(thresholds[1].distance == doctest::Approx(boost::math::quantile(model, 0.95)));
+  CHECK(thresholds[0].pi == doctest::Approx(0.05));
+  CHECK(thresholds[1].pi == doctest::Approx(0.05));
 }
 
 TEST_CASE("a rejected fit says why it was rejected")
 {
-  vec<double> th, pi;
-  level_report_t report;
-  CHECK_FALSE(level_thresholds(vec<double>(5, 0.1), {0.1}, th, pi, 10, nullptr, nanx(), &report));
-  CHECK(report.skip.find("at least 10") != std::string::npos);
+  const auto too_few = level_thresholds(vec<double>(5, 0.1), {0.1}, 10);
+  CHECK(too_few.thresholds_v.empty());
+  CHECK(too_few.skip.find("at least 10") != std::string::npos);
 
   vec<double> spike(100, 1e-9);
   for (int i = 0; i < 5; ++i)
     spike.push_back(0.01 + 0.01 * static_cast<double>(i));
-  CHECK_FALSE(level_thresholds(spike, {0.1}, th, pi, 20, nullptr, 1e-9, &report));
-  CHECK(report.skip.find("5 windows above the floor") != std::string::npos);
+  const auto too_few_above_floor = level_thresholds(spike, {0.1}, 20, 1e-9);
+  CHECK(too_few_above_floor.thresholds_v.empty());
+  CHECK(too_few_above_floor.skip.find("5 windows above the floor") != std::string::npos);
 }
 
 } // TEST_SUITE

@@ -358,12 +358,9 @@ TEST_CASE("independent levels claim more than gap-claiming" * doctest::skip(!tes
 TEST_CASE("floor-only null places no threshold lanes")
 {
   vec<double> sample(1000, 1e-7);
-  vec<double> th, pi;
-  level_report_t report;
-  CHECK_FALSE(level_thresholds(sample, {0.1}, th, pi, 10, nullptr, nanx(), &report));
-  CHECK(th.empty());
-  CHECK(pi.empty());
-  CHECK(report.skip.find("background fit rejected") != std::string::npos);
+  const auto result = level_thresholds(sample, {0.1}, 10);
+  CHECK(result.thresholds_v.empty());
+  CHECK(result.skip.find("background fit rejected") != std::string::npos);
 }
 
 TEST_CASE("one level emits only that pi" * doctest::skip(!test_data_available()))

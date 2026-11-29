@@ -12,7 +12,6 @@
 #include <fstream>
 #include <iostream>
 
-// Reject a bin shift that cannot be represented, or that quantises wider than the window.
 inline bool validate_binning(uint64_t bin_shift, uint64_t tau)
 {
   bool is_invalid = false;
@@ -28,6 +27,8 @@ inline bool validate_binning(uint64_t bin_shift, uint64_t tau)
   return !is_invalid;
 }
 
+inline uint64_t ceil_bins(uint64_t len, uint64_t bin_shift) { return (len + (uint64_t(1) << bin_shift) - 1) >> bin_shift; }
+
 // One map pass: thresholds, background sampling and the detection mode.
 struct map_opts
 {
@@ -36,14 +37,9 @@ struct map_opts
   uint64_t bin_shift = 1;
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
-  vec<double> levels_v; // one to three tail probabilities pi (a lower and an upper threshold each)
-  // --thresholds: explicit distance thresholds, one lane each. When non-empty, map_sequences
-  // uses them as-is and skips the background detection that places thresholds for levels_v.
-  vec<double> thresholds_v;
-  // Low and high thresholds are always independent. By default, levels of the same side are
-  // claimed in order of extremity and later levels only fill the gaps left by earlier ones.
-  // The independent mode lets every level enumerate its own intervals.
-  bool independent_levels = false;
+  vec<double> levels_v;            // One to three tail probabilities pi (a lower and an upper threshold each).
+  vec<double> thresholds_v;        // Explicit distance thresholds; when non-empty overrides levels.
+  bool independent_levels = false; // Each lane enumerates its own; false makes each side in order of extremity.
 };
 
 // A background pool smaller than this cannot support a significance verdict; `--sample-size` is
@@ -114,14 +110,6 @@ private:
   vec<batch_t> batches_v;
 };
 
-// A 1-based half-open bin range plus the threshold that claimed it.
-struct bp_t
-{
-  uint64_t a_bin = 0;
-  uint64_t b_bin = 0;
-  size_t ix = 0;
-};
-
 // The background distance distribution: a point mass p0 at `d_floor` plus a gamma above it.
 struct gamma_fit_t
 {
@@ -151,44 +139,41 @@ struct lane_drop_t
   str reason;
 };
 
-// What `level_thresholds` has to say beyond its verdict: why it returned false, and every
-// threshold it dropped on the way.
-struct level_report_t
+struct threshold_t
 {
-  str skip;
+  double distance;
+  double pi = nanx();
+};
+
+struct level_result_t
+{
+  vec<threshold_t> thresholds_v;
+  gamma_fit_t fit;
   vec<lane_drop_t> drops_v;
+  str skip;
 };
 
 // The --levels threshold set from a sorted null sample. Each level pi gives a lower threshold at
 // the pi quantile and an upper one at the 1 - pi quantile of the hurdle fit, with the pi that
 // placed each distinct threshold (a repeated threshold keeps the smallest pi). Thresholds inside
 // the floor spike, at the estimable floor or outside the distance domain are dropped and listed
-// in `report`; false (with `report->skip` set) when no threshold survives or the fit is rejected.
-bool level_thresholds(const vec<double>& sample_v,
-                      const vec<double>& levels_v,
-                      vec<double>& th_v,
-                      vec<double>& pi_v,
-                      size_t min_samples,
-                      gamma_fit_t* fit_out,
-                      double d_floor = nanx(),
-                      level_report_t* report = nullptr);
+// in the result. A rejected fit or an empty threshold set carries a skip reason.
+level_result_t
+level_thresholds(const vec<double>& sample_v, const vec<double>& levels_v, size_t min_samples, double d_floor = nanx());
 
-// Two-sided p-value and fold from the fitted background gamma. Reads the distance off the fitted
-// CDF and the fold off the fitted median, so thresholds and significance come from one model.
-// Leaves the row untested when the distance is invalid or the fit is unusable.
-void apply_gamma_significance(record_t& r, const gamma_fit_t& fit);
+// Two-sided p-value from the same fitted distribution that places the level thresholds.
+double gamma_pvalue(double d, const gamma_fit_t& fit);
 
 // What the sampled windows say about one reference: the null sample, the hurdle fit and the
 // thresholds placed from it. Filled once per reference, then read-only during the scan.
 struct background_t
 {
-  vec<double> null_v;     // sampled background distances, sorted
-  gamma_fit_t gamma_fit;  // hurdle fit behind th_v (NaN only when --thresholds mode rejects it)
-  vec<double> th_v;       // thresholds, sorted ascending and distinct; lane i carries th_v[i]
-  vec<double> th_pi_v;    // the level pi that placed th_v[i] (NaN under --thresholds)
-  double d_null = nanx(); // median of the null sample (the background for delta and p_interval)
-  double d_min = nanx();  // smallest null window (the d_min output column)
-  double d_max = nanx();  // largest null window (the d_max output column)
+  vec<double> null_v; // sampled background distances, sorted
+  gamma_fit_t gamma_fit;
+  vec<threshold_t> thresholds_v; // sorted by distance, in lane order
+  double d_null = nanx();        // median of the null sample (the background for delta and p_interval)
+  double d_min = nanx();         // smallest null window (the d_min output column)
+  double d_max = nanx();         // largest null window (the d_max output column)
   // MLE of an all-matching window: the search boundary, not an interior optimum.
   double d_floor = nanx();
   // MLE of the weakest detectable window: one hit at `hdist_th`, the rest misses.
@@ -198,7 +183,6 @@ struct background_t
 // Per-reference detection pass: null, thresholds, scan, intervals, significance.
 class IntMap
 {
-  using params_t = map_params<cmlane_t>;
   using llh_t = LLH<cmlane_t>;
   using ext_t = IntExt<cmlane_t>;
 
@@ -208,15 +192,18 @@ public:
   uint64_t get_nunmapped() const { return nunmapped; }
 
 private:
-  void build_null(ThreadPool& pool);
+  struct candidate_t
+  {
+    interval_t bins;
+    size_t lane;
+  };
+
+  void build_null(ThreadPool& pool, const vec<double>& spurious_f_v);
   bool place_thresholds(std::ostream& sout, const str& rname);
-  void scan_sequence(const params_t& params, const llh_t& llhf, size_t bix);
-  void extract_intervals(ext_t& ext, const llh_t& llhf, bool is_rc, uint64_t tau_eff, size_t bix);
-  void extract_lane_intervals(ext_t& ext, const llh_t& llhf, bool is_rc, uint64_t tau_eff, size_t bix);
-  void
-  extract_iterative_intervals(ext_t& ext, const llh_t& llhf, bool is_rc, uint64_t tau_eff, size_t bix, bool low_side);
-  // `a_bin`/`b_bin` are the half-open 0-based bin range the extractor scored: bins [a_bin, b_bin).
-  void emit_record(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t a_bin, uint64_t b_bin, size_t th_ix, bool is_rc);
+  void scan_sequence(const llh_t& llhf, size_t bix);
+  void select_intervals(ext_t& ext, uint64_t min_bins);
+  void claim_intervals(ext_t& ext, uint64_t min_bins, bool high);
+  void score_intervals(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t enmers, bool is_rc, double d_seq, double d_diff);
   void report_skip(std::ostream& sout, const str& rname, const str& why) const;
   void report_lanes(std::ostream& sout, const str& rname, const vec<lane_drop_t>& drops_v) const;
   void warn_unresolvable_lanes(const str& rname) const;
@@ -228,12 +215,9 @@ private:
   const Sketch& sketch;
   const vec<qseq_t>& batch_v;
   const uint32_t k;
-  const uint32_t hpos;
   const bool sketch_canonical;
-  vec<double> spurious_f_v; // experimental non-self hit distribution
   background_t bg;
-  vec<uint64_t> scratch_v;
-  vec<bp_t> bp_v;
+  vec<candidate_t> candidates_v;
   vec<record_t> records_v;
   uint64_t nunmapped = 0;
 };

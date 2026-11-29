@@ -200,7 +200,7 @@ profile_t obtain_profile(const Sketch& query, const Sketch& reference, uint32_t 
 {
   require_comparable(query, reference);
 
-  const LLH<double> llhf = make_llhf(reference, hdist_th);
+  const LLH<double> llhf = make_llhf(reference, hdist_th, reference.get_spurious_f(hdist_th));
   const strands_t strands = query_windows(query, reference, hdist_th);
   const size_t nwins = query.get_windows().wins_v.size();
 

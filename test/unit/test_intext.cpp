@@ -6,50 +6,13 @@
 #include <functional>
 #include <random>
 
-// Helper: create a IntExt<double> with given nbins, injecting known fdc/sdc values
-static std::pair<LLH<double>, map_params<double>>
-make_test_params(double dist_th = 0.1, uint32_t hdist_th = 4, uint64_t tau = 2, uint64_t bin_shift = 0)
-{
-  auto params = map_params<double>(dist_th, hdist_th, tau, bin_shift, 33.0);
-  LLH<double> llhf(27, 11, 0.5, hdist_th, dist_th);
-  return {llhf, params};
-}
-
 template<typename T>
-static double query_mle(IntExt<T>& ext, const LLH<T>& llhf)
+static interval_t interval_at(const IntExt<T>& ext, uint64_t i)
 {
-  ext.compute_prefhistsum();
-  vec<uint64_t> v;
-  uint64_t u, t;
-  ext.total_histogram(v, u, t);
-  return llhf.mle(v.data(), u);
-}
-
-template<typename T>
-static interval_t interval_at(const IntExt<T>& ext, uint64_t i, size_t ix = 0)
-{
-  const auto& ivs = ext.get_intervals_v(ix);
+  const auto& ivs = ext.get_intervals_v();
   const uint64_t nbins = ext.get_nbins();
   if (i < ivs.size()) return ivs[i];
   return {nbins, nbins};
-}
-
-template<typename T>
-static void finish_ext_scan(IntExt<T>& ext, const LLH<T>& llhf, double d_seq)
-{
-  ext.inclusive_scan();
-  ext.set_seq_distance(d_seq);
-  ext.extrema_scan();
-}
-
-template<typename T>
-static double finish_scan(IntExt<T>& ext, const LLH<T>& llhf)
-{
-  ext.inclusive_scan();
-  const double d_seq = query_mle(ext, llhf);
-  ext.set_seq_distance(d_seq);
-  ext.extrema_scan();
-  return d_seq;
 }
 
 template<typename T>
@@ -70,19 +33,18 @@ static void inject_udu(IntExt<T>& ext)
 }
 
 static vec<interval_t> collect_intervals_double(
-  const map_params<double>& params,
   const LLH<double>& llhf,
   uint64_t nbins,
   double d_seq,
   const std::function<void(IntExt<double>&)>& inject,
   uint64_t tau = 1)
 {
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
   inject(ext);
-  finish_ext_scan(ext, llhf, d_seq);
-  ext.extract_intervals_mx(tau, 1, nbins);
-  ext.expand_intervals(33.0);
-  return ext.get_intervals_v(0);
+  ext.prepare(d_seq);
+  ext.extract_intervals(tau, {1, nbins});
+  ext.merge_intervals(33.0);
+  return ext.get_intervals_v();
 }
 
 static bool intervals_equal(const vec<interval_t>& a, const vec<interval_t>& b)
@@ -94,17 +56,17 @@ static bool intervals_equal(const vec<interval_t>& a, const vec<interval_t>& b)
   return true;
 }
 
-TEST_SUITE("IntExt<double>::inclusive_scan") {
+TEST_SUITE("IntExt<double>::prepare") {
 
-TEST_CASE("inclusive_scan with no hits yields no merged intervals") {
-  auto [llhf, params] = make_test_params();
+TEST_CASE("preparing an empty histogram yields no merged intervals") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 5;
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
 
   // No hits: fdc/sdc stay zero -> no merged intervals after expand.
-  finish_ext_scan(ext, llhf, nanx());
-  ext.extract_intervals_mx(0, 1, nbins);
-  ext.expand_intervals(33.0);
+  ext.prepare(nanx());
+  ext.extract_intervals(0, {1, nbins});
+  ext.merge_intervals(33.0);
   auto iv = interval_at(ext, 0);
   CHECK(iv.a >= nbins);
 }
@@ -112,17 +74,14 @@ TEST_CASE("inclusive_scan with no hits yields no merged intervals") {
 } // TEST_SUITE
 
 
-TEST_SUITE("IntExt<double>::expand_intervals") {
+TEST_SUITE("IntExt<double>::merge_intervals") {
 
 TEST_CASE("merge when chi-square below threshold") {
-  // Named rather than a structured binding: C++17 cannot capture structured bindings in a lambda.
-  const auto test_params = make_test_params(0.1, 4, 1, 0);
-  const LLH<double>& llhf = test_params.first;
-  const map_params<double>& params = test_params.second;
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 30;
 
   auto count_ivs = [&](double chisq_th) -> uint64_t {
-    IntExt<double> d(params, llhf, nbins, nbins);
+    IntExt<double> d(llhf, nbins);
     for (uint64_t i = 0; i < 10; ++i) {
       d.aggregate_mer(0, i);
       d.aggregate_mer(0, i);
@@ -131,9 +90,9 @@ TEST_CASE("merge when chi-square below threshold") {
       d.aggregate_mer(0, i);
       d.aggregate_mer(0, i);
     }
-    finish_scan(d, llhf);
-    d.extract_intervals_mx(0, 1, nbins);
-    d.expand_intervals(chisq_th);
+    d.prepare();
+    d.extract_intervals(0, {1, nbins});
+    d.merge_intervals(chisq_th);
     uint64_t n = 0;
     for (;; ++n) {
       const interval_t iv = interval_at(d, n);
@@ -149,65 +108,53 @@ TEST_CASE("merge when chi-square below threshold") {
 
 } // TEST_SUITE
 
-TEST_SUITE("IntExt<double>::extract_histogram") {
+TEST_SUITE("IntExt<double>::counts") {
 
-TEST_CASE("extract_histogram returns correct counts when the histogram is kept") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
+TEST_CASE("counts include the bins in the requested range") {
   LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 10;
-  const uint64_t nmers = 100;
-  IntExt<double> ext(params, llhf, nbins, nmers);
+  IntExt<double> ext(llhf, nbins);
 
   // One hit per bin 0..4 (hdist=0): t=5 equals mers in [0,5) when bin_shift=0 -> u=0
   for (uint64_t i = 0; i < 5; ++i) {
     ext.aggregate_mer(0, i);
   }
 
-  ext.compute_prefhistsum();
+  ext.prepare();
 
-  vec<uint64_t> v;
-  uint64_t u, t;
-  ext.extract_histogram(0, 5, v, u, t);
-
-  CHECK(v[0] == 5);
-  CHECK(t == 5);
-  CHECK(u == 0);
-  for (uint32_t d = 1; d <= params.hdist_th; ++d) {
-    CHECK(v[d] == 0);
+  const auto counts = ext.counts({0, 5});
+  CHECK(counts.hist[0] == 5);
+  CHECK(counts.v == 5);
+  CHECK(counts.u == 0);
+  for (uint32_t d = 1; d <= llhf.hdist_th; ++d) {
+    CHECK(counts.hist[d] == 0);
   }
 }
 
-TEST_CASE("extract_histogram counts explicit misses only") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
+TEST_CASE("counts include explicit misses only") {
   LLH<double> llhf(27, 11, 0.5, 4, 0.1);
-  IntExt<double> ext(params, llhf, 8, 100);
+  IntExt<double> ext(llhf, 8);
 
   ext.aggregate_mer(0, 0);
   ext.aggregate_mer(5, 1);
   ext.aggregate_mer(2, 2);
   ext.aggregate_mer(7, 3);
-  ext.compute_prefhistsum();
+  ext.prepare();
 
-  vec<uint64_t> v;
-  uint64_t u = 0, t = 0;
-  ext.extract_histogram(0, 8, v, u, t);
-  CHECK(t == 2);
-  CHECK(u == 2);
+  const auto total = ext.counts({0, 8});
+  CHECK(total.v == 2);
+  CHECK(total.u == 2);
 
-  uint64_t u1 = 0, t1 = 0, u2 = 0, t2 = 0;
-  vec<uint64_t> v1, v2;
-  ext.extract_histogram(0, 2, v1, u1, t1);
-  ext.extract_histogram(2, 8, v2, u2, t2);
-  CHECK(u1 + u2 == u);
-  CHECK(t1 + t2 == t);
+  const auto first = ext.counts({0, 2});
+  const auto last = ext.counts({2, 8});
+  CHECK(first.u + last.u == total.u);
+  CHECK(first.v + last.v == total.v);
 }
 
-TEST_CASE("extract_histogram full range matches partial sums") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
+TEST_CASE("full-range counts match partial sums") {
   LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 8;
-  const uint64_t nmers = 1000;
-  IntExt<double> ext(params, llhf, nbins, nmers);
+  IntExt<double> ext(llhf, nbins);
 
   // Inject hits into various bins with various hamming distances
   ext.aggregate_mer(0, 0);
@@ -219,116 +166,73 @@ TEST_CASE("extract_histogram full range matches partial sums") {
   ext.aggregate_mer(1, 6);
   ext.aggregate_mer(2, 7);
 
-  ext.compute_prefhistsum();
+  ext.prepare();
 
   // Full range
-  vec<uint64_t> v_full;
-  uint64_t u_full, t_full;
-  ext.extract_histogram(0, nbins, v_full, u_full, t_full);
+  const auto total = ext.counts({0, nbins});
 
   // Split range: [0,4) + [4,8) should equal [0,8)
-  vec<uint64_t> v1, v2;
-  uint64_t u1, t1, u2, t2;
-  ext.extract_histogram(0, 4, v1, u1, t1);
-  ext.extract_histogram(4, nbins, v2, u2, t2);
-
-  const uint32_t W = params.hdist_th + 1;
-  for (uint32_t d = 0; d < W; ++d) {
-    CHECK(v1[d] + v2[d] == v_full[d]);
+  const auto first = ext.counts({0, 4});
+  const auto last = ext.counts({4, nbins});
+  for (uint32_t d = 0; d <= llhf.hdist_th; ++d) {
+    CHECK(first.hist[d] + last.hist[d] == total.hist[d]);
   }
-  CHECK(t1 + t2 == t_full);
-  CHECK(u1 + u2 == u_full);
+  CHECK(first.v + last.v == total.v);
+  CHECK(first.u + last.u == total.u);
 }
 
-TEST_CASE("extract_histogram split additivity with bin_shift > 0") {
-  auto params = map_params<double>(0.1, 4, 2, 2, 33.0);
+TEST_CASE("counts are additive when the trailing bins are empty") {
   LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 8;
-  const uint64_t nmers = 1000;
-  IntExt<double> ext(params, llhf, nbins, nmers);
+  IntExt<double> ext(llhf, nbins);
 
   ext.aggregate_mer(0, 0);
   ext.aggregate_mer(1, 1);
   ext.aggregate_mer(2, 2);
   ext.aggregate_mer(3, 3);
 
-  ext.compute_prefhistsum();
+  ext.prepare();
 
-  vec<uint64_t> v_full;
-  uint64_t u_full, t_full;
-  ext.extract_histogram(0, nbins, v_full, u_full, t_full);
+  const auto total = ext.counts({0, nbins});
 
-  vec<uint64_t> v1, v2;
-  uint64_t u1, t1, u2, t2;
-  ext.extract_histogram(0, 4, v1, u1, t1);
-  ext.extract_histogram(4, nbins, v2, u2, t2);
-
-  const uint32_t W = params.hdist_th + 1;
-  for (uint32_t d = 0; d < W; ++d) {
-    CHECK(v1[d] + v2[d] == v_full[d]);
+  const auto first = ext.counts({0, 4});
+  const auto last = ext.counts({4, nbins});
+  for (uint32_t d = 0; d <= llhf.hdist_th; ++d) {
+    CHECK(first.hist[d] + last.hist[d] == total.hist[d]);
   }
-  CHECK(t1 + t2 == t_full);
-  CHECK(u1 + u2 == u_full);
+  CHECK(first.v + last.v == total.v);
+  CHECK(first.u + last.u == total.u);
 }
 
-TEST_CASE("extract_histogram supports the maximum fixed SIMD hdist threshold") {
-  auto params = map_params<double>(0.1, hdist_bound, 2, 0, 33.0);
+TEST_CASE("counts include the maximum Hamming distance") {
   LLH<double> llhf(27, 11, 0.5, hdist_bound, 0.1);
   const uint64_t nbins = 4;
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
 
   ext.aggregate_mer(hdist_bound, 0);
   ext.aggregate_mer(0, 1);
-  ext.compute_prefhistsum();
+  ext.prepare();
 
-  vec<uint64_t> v;
-  uint64_t u, t;
-  ext.extract_histogram(0, nbins, v, u, t);
-
-  REQUIRE(v.size() == hdist_bound + 1);
-  CHECK(v[0] == 1);
-  CHECK(v[hdist_bound] == 1);
-  CHECK(t == 2);
+  const auto counts = ext.counts({0, nbins});
+  CHECK(counts.hist[0] == 1);
+  CHECK(counts.hist[hdist_bound] == 1);
+  CHECK(counts.v == 2);
 }
 
-TEST_CASE("total_histogram matches extract_histogram on full range when keep_hist") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
+TEST_CASE("full-range counts include hits and explicit misses") {
   LLH<double> llhf(27, 11, 0.5, 4, 0.1);
-  IntExt<double> ext(params, llhf, 5, 50);
-
-  ext.aggregate_mer(0, 0);
-  ext.aggregate_mer(1, 1);
-  ext.aggregate_mer(5, 2);
-  ext.compute_prefhistsum();
-
-  vec<uint64_t> v_complete, v_extract;
-  uint64_t u_complete, t_complete, u_extract, t_extract;
-  ext.total_histogram(v_complete, u_complete, t_complete);
-  ext.extract_histogram(0, ext.get_nbins(), v_extract, u_extract, t_extract);
-
-  CHECK(v_complete == v_extract);
-  CHECK(u_complete == u_extract);
-  CHECK(t_complete == t_extract);
-}
-
-TEST_CASE("total_histogram exposes global hit counts and explicit misses") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
-  LLH<double> llhf(27, 11, 0.5, 4, 0.1);
-  IntExt<double> ext(params, llhf, 5, 50);
+  IntExt<double> ext(llhf, 5);
 
   ext.aggregate_mer(0, 0);
   ext.aggregate_mer(1, 1);
   ext.aggregate_mer(5, 2); // explicit miss (hdist > hdist_th)
-  ext.compute_prefhistsum();
+  ext.prepare();
 
-  vec<uint64_t> v;
-  uint64_t u, t;
-  ext.total_histogram(v, u, t);
-
-  CHECK(v[0] == 1);
-  CHECK(v[1] == 1);
-  CHECK(u == 1);
-  CHECK(t == 2);
+  const auto counts = ext.counts({0, ext.get_nbins()});
+  CHECK(counts.hist[0] == 1);
+  CHECK(counts.hist[1] == 1);
+  CHECK(counts.u == 1);
+  CHECK(counts.v == 2);
 }
 
 } // TEST_SUITE
@@ -338,10 +242,9 @@ TEST_SUITE("IntExt<cmlane_t>") {
 TEST_CASE("SIMD IntExt produces valid intervals") {
   cmlane_t dths{};
   for (int i = 0; i < 8; ++i) dths[i] = 0.05 * (i + 1);
-  auto params = map_params<cmlane_t>(dths, 4, 2, 0, 33.0);
   LLH<cmlane_t> llhf(27, 11, 0.5, 4, dths);
   const uint64_t nbins = 15;
-  IntExt<cmlane_t> ext(params, llhf, nbins, nbins);
+  IntExt<cmlane_t> ext(llhf, nbins);
 
   // Inject hits in a pattern
   for (uint64_t i = 0; i < nbins; ++i) {
@@ -351,13 +254,15 @@ TEST_CASE("SIMD IntExt produces valid intervals") {
     }
   }
 
-  finish_scan(ext, llhf);
+  ext.prepare();
 
-  // Extract intervals for each threshold
+  // Reuse the interval buffer for each threshold.
   for (size_t ix = 0; ix < 8; ++ix) {
-    ext.extract_intervals_mx(1, 1, nbins, ix);
-    ext.expand_intervals(33.0, ix);
-    for (const auto& iv : ext.get_intervals_v(ix)) {
+    ext.clear_intervals();
+    CHECK(ext.get_intervals_v().empty());
+    ext.extract_intervals(1, {1, nbins}, ix);
+    ext.merge_intervals(33.0, ix);
+    for (const auto& iv : ext.get_intervals_v()) {
       CHECK(iv.a >= 1);
       CHECK(iv.a <= iv.b);
       CHECK(iv.b <= nbins);
@@ -367,13 +272,13 @@ TEST_CASE("SIMD IntExt produces valid intervals") {
 
 } // TEST_SUITE
 
-TEST_SUITE("IntExt::set_seq_distance") {
+TEST_SUITE("IntExt::prepare") {
 
 TEST_CASE("double: thrank_v is always the single threshold index") {
-  auto [llhf, params] = make_test_params(0.1, 4, 2, 0);
-  IntExt<double> ext(params, llhf, 8, 80);
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   for (const double d_seq : {0.05, 0.25, 0.45, nanx()}) {
-    ext.set_seq_distance(d_seq);
+    IntExt<double> ext(llhf, 8);
+    ext.prepare(d_seq);
     const auto& thrank = ext.get_thrank_v();
     REQUIRE(thrank.size() == 1);
     CHECK(thrank[0] == 0);
@@ -391,14 +296,13 @@ TEST_CASE("cmlane_t: thrank_v orders thresholds relative to d_seq") {
   dths[6] = 0.50;
   dths[7] = 0.45;
 
-  auto params = map_params<cmlane_t>(dths, 4, 2, 0, 33.0);
   LLH<cmlane_t> llhf(27, 11, 0.5, 4, dths);
-  IntExt<cmlane_t> ext(params, llhf, 8, 80);
+  IntExt<cmlane_t> ext(llhf, 8);
 
   for (uint64_t i = 0; i < 8; ++i)
     ext.aggregate_mer(0, i);
 
-  ext.set_seq_distance(0.25);
+  ext.prepare(0.25);
   const auto& thrank = ext.get_thrank_v();
   REQUIRE(thrank.size() == rwidth);
   CHECK(thrank[0] == 3); // 0.03
@@ -422,11 +326,10 @@ TEST_CASE("cmlane_t: non-flipped lanes before flipped at d_seq=0.088094") {
   dths[6] = 0.2;
   dths[7] = 0.25;
 
-  auto params = map_params<cmlane_t>(dths, 4, 2, 0, 33.0);
   LLH<cmlane_t> llhf(27, 11, 0.5, 4, dths);
-  IntExt<cmlane_t> ext(params, llhf, 4, 40);
+  IntExt<cmlane_t> ext(llhf, 4);
 
-  ext.set_seq_distance(0.088094);
+  ext.prepare(0.088094);
   const auto& thrank = ext.get_thrank_v();
   REQUIRE(thrank.size() == rwidth);
   CHECK(thrank[0] == 0); // 0.05
@@ -450,11 +353,10 @@ TEST_CASE("cmlane_t: NaN d_seq sorts thrank_v by ascending threshold") {
   dths[6] = 0.35;
   dths[7] = 0.45;
 
-  auto params = map_params<cmlane_t>(dths, 4, 2, 0, 33.0);
   LLH<cmlane_t> llhf(27, 11, 0.5, 4, dths);
-  IntExt<cmlane_t> ext(params, llhf, 4, 40);
+  IntExt<cmlane_t> ext(llhf, 4);
 
-  ext.set_seq_distance(nanx());
+  ext.prepare(nanx());
   const auto& thrank = ext.get_thrank_v();
   REQUIRE(thrank.size() == rwidth);
   CHECK(thrank[0] == 1); // 0.05
@@ -468,42 +370,16 @@ TEST_CASE("cmlane_t: NaN d_seq sorts thrank_v by ascending threshold") {
 }
 
 TEST_CASE("apply_threshold_signs: flip when t exceeds d_seq changes intervals") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
   LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 10;
   const auto inject = [](IntExt<double>& ext) { inject_udu(ext); };
 
-  const auto iv_flip = collect_intervals_double(params, llhf, nbins, 0.05, inject);
-  const auto iv_no_flip = collect_intervals_double(params, llhf, nbins, 0.5, inject);
-  const auto iv_nan = collect_intervals_double(params, llhf, nbins, nanx(), inject);
+  const auto iv_flip = collect_intervals_double(llhf, nbins, 0.05, inject);
+  const auto iv_no_flip = collect_intervals_double(llhf, nbins, 0.5, inject);
+  const auto iv_nan = collect_intervals_double(llhf, nbins, nanx(), inject);
 
   CHECK_FALSE(intervals_equal(iv_flip, iv_no_flip));
   CHECK(intervals_equal(iv_no_flip, iv_nan));
-}
-
-TEST_CASE("set_seq_distance must be called once per inclusive_scan") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
-  LLH<double> llhf(27, 11, 0.5, 4, 0.1);
-  const uint64_t nbins = 10;
-
-  IntExt<double> ext_once(params, llhf, nbins, nbins);
-  inject_udu(ext_once);
-  finish_ext_scan(ext_once, llhf, 0.05);
-  ext_once.extract_intervals_mx(1, 1, nbins);
-  ext_once.expand_intervals(33.0);
-  const auto iv_once = ext_once.get_intervals_v(0);
-
-  IntExt<double> ext_twice(params, llhf, nbins, nbins);
-  inject_udu(ext_twice);
-  ext_twice.inclusive_scan();
-  ext_twice.set_seq_distance(0.05);
-  ext_twice.set_seq_distance(0.05);
-  ext_twice.extrema_scan();
-  ext_twice.extract_intervals_mx(1, 1, nbins);
-  ext_twice.expand_intervals(33.0);
-  const auto iv_twice = ext_twice.get_intervals_v(0);
-
-  CHECK_FALSE(intervals_equal(iv_once, iv_twice));
 }
 
 TEST_CASE("cmlane_t: per-lane flip depends on threshold vs d_seq") {
@@ -511,17 +387,16 @@ TEST_CASE("cmlane_t: per-lane flip depends on threshold vs d_seq") {
   dths[0] = 0.05;
   dths[1] = 0.40;
 
-  auto params = map_params<cmlane_t>(dths, 4, 2, 0, 33.0);
   LLH<cmlane_t> llhf(27, 11, 0.5, 4, dths);
   const uint64_t nbins = 10;
 
   auto collect_lane = [&](size_t ix, double d_seq) {
-    IntExt<cmlane_t> ext(params, llhf, nbins, nbins);
+    IntExt<cmlane_t> ext(llhf, nbins);
     inject_udu(ext);
-    finish_ext_scan(ext, llhf, d_seq);
-    ext.extract_intervals_mx(1, 1, nbins, ix);
-    ext.expand_intervals(33.0, ix);
-    return ext.get_intervals_v(ix);
+    ext.prepare(d_seq);
+    ext.extract_intervals(1, {1, nbins}, ix);
+    ext.merge_intervals(33.0, ix);
+    return ext.get_intervals_v();
   };
 
   const auto lane0_mid = collect_lane(0, 0.20);
@@ -533,23 +408,14 @@ TEST_CASE("cmlane_t: per-lane flip depends on threshold vs d_seq") {
   CHECK_FALSE(intervals_equal(lane1_mid, lane1_hi));
 }
 
-TEST_CASE("skipping set_seq_distance differs from production scan") {
-  auto params = map_params<double>(0.1, 4, 2, 0, 33.0);
-  LLH<double> llhf(27, 11, 0.5, 4, 0.1);
-  const uint64_t nbins = 10;
-
-  const auto iv_prod = collect_intervals_double(
-    params, llhf, nbins, 0.05, [](IntExt<double>& ext) { inject_udu(ext); });
-
-  IntExt<double> ext_skip(params, llhf, nbins, nbins);
-  inject_udu(ext_skip);
-  ext_skip.inclusive_scan();
-  ext_skip.extrema_scan();
-  ext_skip.extract_intervals_mx(1, 1, nbins);
-  ext_skip.expand_intervals(33.0);
-  const auto iv_skip = ext_skip.get_intervals_v(0);
-
-  CHECK_FALSE(intervals_equal(iv_prod, iv_skip));
+TEST_CASE("prepare uses the whole-strand MLE to orient the threshold") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
+  IntExt<double> ext(llhf, 10);
+  inject_udu(ext);
+  const double d_seq = ext.prepare();
+  const auto counts = ext.counts({0, 10});
+  CHECK(d_seq == llhf.mle(counts.hist.data(), counts.u));
+  CHECK(ext.is_high_lane(0) == is_high_side(llhf.get_extrema(), d_seq));
 }
 
 } // TEST_SUITE
@@ -562,9 +428,9 @@ TEST_CASE("MH step equals sigma in sample_metropolis_hastings") {
 }
 
 TEST_CASE("multi-gap extraction finds intervals in separated regions") {
-  auto [llhf, params] = make_test_params(0.1, 4, 2, 0);
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 25;
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
 
   // Two divergence regions separated by a gap.
   for (uint64_t i = 2; i <= 5; ++i) {
@@ -574,11 +440,11 @@ TEST_CASE("multi-gap extraction finds intervals in separated regions") {
     ext.aggregate_mer(0, i); ext.aggregate_mer(0, i);
   }
 
-  finish_ext_scan(ext, llhf, nanx());
-  ext.extract_intervals_mx(1, 1, nbins);
-  ext.expand_intervals(33.0);
+  ext.prepare(nanx());
+  ext.extract_intervals(1, {1, nbins});
+  ext.merge_intervals(33.0);
 
-  const auto& e_v = ext.get_intervals_v(0);
+  const auto& e_v = ext.get_intervals_v();
   CHECK(e_v.size() >= 1);
   for (const auto& iv : e_v) {
     CHECK(iv.a >= 1);
@@ -588,20 +454,20 @@ TEST_CASE("multi-gap extraction finds intervals in separated regions") {
 }
 
 TEST_CASE("a run may start at the sequence's first bin") {
-  auto [llhf, params] = make_test_params(0.1, 4, 2, 0);
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 25;
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
 
   // The divergence starts at the very first k-mer and stops halfway.
   for (uint64_t i = 0; i <= 9; ++i) {
     ext.aggregate_mer(0, i); ext.aggregate_mer(0, i);
   }
 
-  finish_ext_scan(ext, llhf, nanx());
-  ext.extract_intervals_mx(1, 0, nbins); // boundary 0 included
-  ext.expand_intervals(33.0);
+  ext.prepare(nanx());
+  ext.extract_intervals(1, {0, nbins}); // boundary 0 included
+  ext.merge_intervals(33.0);
 
-  const auto& e_v = ext.get_intervals_v(0);
+  const auto& e_v = ext.get_intervals_v();
   REQUIRE(e_v.size() >= 1);
   CHECK(e_v.front().a == 0); // the first bin is part of the run
   for (const auto& iv : e_v) {
@@ -615,7 +481,7 @@ TEST_CASE("a run may start at the sequence's first bin") {
 TEST_SUITE("IntExt<double> N-run skips") {
 
 TEST_CASE("skip_mer splits extraction at the flagged bin") {
-  auto [llhf, params] = make_test_params(0.1, 4, 2, 0);
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 30;
 
   auto inject = [&](IntExt<double>& ext) {
@@ -624,26 +490,25 @@ TEST_CASE("skip_mer splits extraction at the flagged bin") {
   };
 
   // Baseline: no skips -> one interval spans the gap (0-based bin 10).
-  IntExt<double> ext_ns(params, llhf, nbins, nbins);
+  IntExt<double> ext_ns(llhf, nbins);
   inject(ext_ns);
-  finish_ext_scan(ext_ns, llhf, nanx());
-  ext_ns.extract_intervals_mx(0, 1, nbins);
-  ext_ns.expand_intervals(33.0);
+  ext_ns.prepare(nanx());
+  ext_ns.extract_intervals(0, {1, nbins});
+  ext_ns.merge_intervals(33.0);
   bool covers_gap = false;
-  for (const auto& iv : ext_ns.get_intervals_v(0))
+  for (const auto& iv : ext_ns.get_intervals_v())
     covers_gap = covers_gap || (iv.a <= 10 && 10 < iv.b); // intervals are half-open [a, b)
   CHECK(covers_gap);
 
   // Skip at 0-based bin 10: no interval crosses it.
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
   inject(ext);
   ext.skip_mer(10);
-  CHECK(ext.is_wskip());
-  CHECK(ext.is_skip(11));
-  finish_ext_scan(ext, llhf, nanx());
-  ext.extract_intervals_mx(0, 1, nbins);
-  ext.expand_intervals(33.0);
-  const auto& iv_v = ext.get_intervals_v(0);
+  CHECK(ext.is_skip(10));
+  ext.prepare(nanx());
+  ext.extract_intervals(0, {1, nbins});
+  ext.merge_intervals(33.0);
+  const auto& iv_v = ext.get_intervals_v();
   CHECK(iv_v.size() >= 2);
   bool left = false, right = false;
   for (const auto& iv : iv_v) {
@@ -656,24 +521,23 @@ TEST_CASE("skip_mer splits extraction at the flagged bin") {
 }
 
 TEST_CASE("no skip_mer calls: lazy state stays empty") {
-  auto [llhf, params] = make_test_params();
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
   const uint64_t nbins = 8;
-  IntExt<double> ext(params, llhf, nbins, nbins);
+  IntExt<double> ext(llhf, nbins);
   for (uint64_t i = 0; i < nbins; ++i)
     ext.aggregate_mer(0, i);
-  finish_ext_scan(ext, llhf, nanx());
-  ext.extract_intervals_mx(0, 1, nbins);
-  ext.expand_intervals(33.0);
-  CHECK(!ext.is_wskip());
-  CHECK(!ext.is_skip(1));
+  ext.prepare(nanx());
+  ext.extract_intervals(0, {1, nbins});
+  ext.merge_intervals(33.0);
+  CHECK(!ext.is_skip(0));
 }
 
 TEST_CASE("skip_mer ignores out-of-range bins") {
-  auto [llhf, params] = make_test_params();
-  IntExt<double> ext(params, llhf, 8, 8);
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
+  IntExt<double> ext(llhf, 8);
   ext.skip_mer(8);
   ext.skip_mer(100);
-  CHECK(!ext.is_wskip());
+  CHECK(!ext.is_skip(7));
 }
 
 } // TEST_SUITE

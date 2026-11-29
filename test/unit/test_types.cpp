@@ -1,52 +1,17 @@
 #include "doctest/doctest.h"
 #include "utils.hpp"
 #include "records.hpp"
-#include "intext.hpp"
+#include "map.hpp"
 #include "types.hpp"
 #include <sstream>
 
-TEST_SUITE("map_params") {
-
-TEST_CASE("bin_size computed from bin_shift") {
-  map_params<double> p(0.1, 4, 1000, 0, 33.0);
-  CHECK(p.bin_size == 1);      // 2^0 = 1
-  CHECK(p.bin_shift == 0);
-
-  map_params<double> p2(0.1, 4, 1000, 3, 33.0);
-  CHECK(p2.bin_size == 8);     // 2^3 = 8
-
-  map_params<double> p3(0.1, 4, 1000, 10, 33.0);
-  CHECK(p3.bin_size == 1024);  // 2^10 = 1024
+TEST_CASE("ceil_bins rounds a k-mer span up to whole bins") {
+  CHECK(ceil_bins(1000, 0) == 1000);
+  CHECK(ceil_bins(1000, 3) == 125);
+  CHECK(ceil_bins(1001, 3) == 126);
+  CHECK(ceil_bins(1024, 10) == 1);
+  CHECK(ceil_bins(5000, 2) == 1250);
 }
-
-TEST_CASE("tau_bin is ceil(tau / bin_size)") {
-  // tau=1000, bin_size=1 -> tau_bin=1000
-  map_params<double> p1(0.1, 4, 1000, 0, 33.0);
-  CHECK(p1.tau_bin == 1000);
-
-  // tau=1000, bin_size=8 -> tau_bin=ceil(1000/8)=125
-  map_params<double> p2(0.1, 4, 1000, 3, 33.0);
-  CHECK(p2.tau_bin == 125);
-
-  // tau=1001, bin_size=8 -> tau_bin=ceil(1001/8)=126
-  map_params<double> p3(0.1, 4, 1001, 3, 33.0);
-  CHECK(p3.tau_bin == 126);
-
-  // tau=1024, bin_size=1024 -> tau_bin=1
-  map_params<double> p4(0.1, 4, 1024, 10, 33.0);
-  CHECK(p4.tau_bin == 1);
-}
-
-TEST_CASE("map_params with cmlane_t") {
-  cmlane_t dths{};
-  for (int i = 0; i < 8; ++i) dths[i] = 0.05 * (i + 1);
-  map_params<cmlane_t> p(dths, 4, 5000, 2, 33.0);
-  CHECK(p.bin_size == 4);
-  // tau_bin = ceil(5000/4) = 1250
-  CHECK(p.tau_bin == 1250);
-}
-
-} // TEST_SUITE
 
 TEST_SUITE("record_t") {
 
@@ -136,15 +101,15 @@ TEST_CASE("coordinate helpers preserve output conventions") {
   const uint64_t enmers = 10;
   const uint32_t k = 5;
 
-  auto iv = get_coordinates({1, 2}, 2, enmers, k);
+  auto iv = bins_to_sequence_coordinates({0, 1}, 2, enmers, k);
   CHECK(iv.a == 1);
-  CHECK(iv.b == 8); // full bp coverage: (2-1)<<2 + k - 1
+  CHECK(iv.b == 8); // full bp coverage: (1 << 2) + k - 1
 
-  iv = get_coordinates({2, 4}, 2, enmers, k);
+  iv = bins_to_sequence_coordinates({1, 3}, 2, enmers, k);
   CHECK(iv.a == 5);
   CHECK(iv.b == enmers + k - 1);
 
-  iv = get_coordinates({1, 3}, 0, 2, k);
+  iv = bins_to_sequence_coordinates({0, 2}, 0, 2, k);
   CHECK(iv.a == 1);
   CHECK(iv.b == k + 1);
 }

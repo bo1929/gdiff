@@ -9,11 +9,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <deque>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <boost/math/distributions/gamma.hpp>
-#include <simde/x86/avx512.h>
 #include <sys/mman.h>
 
 namespace {
@@ -25,14 +24,27 @@ namespace {
   }
 
   // Threshold values as a SIMD lane vector, padded with d_eps in the unused lanes.
-  cmlane_t make_dist_th(const vec<double>& th_v)
+  cmlane_t make_dist_th(const vec<threshold_t>& thresholds_v)
   {
     cmlane_t lanes{};
     lanes.fill(d_eps);
-    for (size_t i = 0; i < th_v.size(); ++i)
-      lanes[i] = th_v[i];
+    for (size_t i = 0; i < thresholds_v.size(); ++i)
+      lanes[i] = thresholds_v[i].distance;
     return lanes;
   }
+
+  struct intext_agg_t
+  {
+    IntExt<cmlane_t>& fw;
+    IntExt<cmlane_t>* rc;
+
+    void operator()(uint64_t bin, uint32_t hd, bool is_rc) const { (is_rc ? *rc : fw).aggregate_mer(hd, bin); }
+    void skip_mer(uint64_t bin) const
+    {
+      fw.skip_mer(bin);
+      if (rc) rc->skip_mer(bin);
+    }
+  };
 
   // The strand columns exist only for strand-aware sketches; `write_call` keeps this column order.
   inline void write_map_header(std::ostream& sout, bool canonical)
@@ -135,44 +147,22 @@ namespace {
   }
 } // namespace
 
-// The --levels thresholds with the pi that placed each one: for a level pi, the pi quantile and the
-// 1 - pi quantile of the hurdle gamma fitted to the sample. Fails closed: a rejected fit or no
-// surviving threshold returns false and the caller skips the reference. A repeated threshold keeps
-// the smallest pi (the tightest level). Every threshold that is not placed goes to `report`.
-bool level_thresholds(const vec<double>& sample_v,
-                      const vec<double>& levels_v,
-                      vec<double>& th_v,
-                      vec<double>& pi_v,
-                      size_t min_samples,
-                      gamma_fit_t* fit_out,
-                      double d_floor,
-                      level_report_t* report)
+level_result_t level_thresholds(const vec<double>& sample_v,
+                               const vec<double>& levels_v,
+                               size_t min_samples,
+                               double d_floor)
 {
-  th_v.clear();
-  pi_v.clear();
-  level_report_t local;
-  level_report_t& rep = report != nullptr ? *report : local;
-  rep = {};
+  level_result_t result;
   if (levels_v.empty() || sample_v.size() < min_samples) {
-    rep.skip = concat_msg("only ", sample_v.size(), " background windows; at least ", min_samples, " needed");
-    return false;
+    result.skip = concat_msg("only ", sample_v.size(), " background windows; at least ", min_samples, " needed");
+    return result;
   }
 
-  struct point_t
-  {
-    double t;
-    double pi;
-  };
-  vec<double> levels = levels_v;
-  std::sort(levels.begin(), levels.end()); // tightest pi first
-  vec<point_t> points_v;
-
-  gamma_fit_t fit;
-  // Fail closed: thresholds and p_gamma must come from the same fitted model.
+  gamma_fit_t& fit = result.fit;
   if (!fit_background_gamma(sample_v, fit, min_samples, d_floor)) {
     const size_t n_above =
       sample_v.size() - static_cast<size_t>(std::llround(fit.p0 * static_cast<double>(sample_v.size())));
-    rep.skip = n_above < min_samples ? concat_msg("background fit rejected: ",
+    result.skip = n_above < min_samples ? concat_msg("background fit rejected: ",
                                                   n_above,
                                                   " windows above the floor, at least ",
                                                   min_samples,
@@ -180,13 +170,16 @@ bool level_thresholds(const vec<double>& sample_v,
                                                   fit.p0,
                                                   ")")
                                      : str("background fit rejected: degenerate distribution above the floor");
-    return false;
+    return result;
   }
+  vec<double> levels = levels_v;
+  std::sort(levels.begin(), levels.end()); // tightest pi first
+  auto& thresholds_v = result.thresholds_v;
   // Gamma tails can extend beyond the distance model's domain. Such thresholds cannot be exceeded
   // by a valid estimate, and evaluating derivatives there can create false calls.
   auto place = [&](double pi, bool low) {
     if (low && fit.p0 > 0.0 && !(pi > fit.p0)) {
-      rep.drops_v.push_back({fit.d_floor, pi, low, concat_msg("floor mass p0=", fit.p0, " >= pi")});
+      result.drops_v.push_back({fit.d_floor, pi, low, concat_msg("floor mass p0=", fit.p0, " >= pi")});
       return true;
     }
     double t = nanx();
@@ -197,49 +190,44 @@ bool level_thresholds(const vec<double>& sample_v,
     }
     if (!std::isfinite(t)) return false;
     if (!is_valid_distance(t)) {
-      rep.drops_v.push_back({t, pi, low, "outside the distance domain"});
+      result.drops_v.push_back({t, pi, low, "outside the distance domain"});
     } else if (!(t > fit.d_floor * (1.0 + 1e-12))) {
-      rep.drops_v.push_back({t, pi, low, "at or below the estimable floor"});
+      result.drops_v.push_back({t, pi, low, "at or below the estimable floor"});
     } else {
-      points_v.push_back({t, pi});
+      thresholds_v.push_back({t, pi});
     }
     return true;
   };
   for (const double pi : levels) {
     if (!place(pi, true) || !place(pi, false)) {
-      rep.skip = "quantile of the background fit is not finite";
-      return false;
+      thresholds_v.clear();
+      result.skip = "quantile of the background fit is not finite";
+      return result;
     }
   }
 
-  std::sort(points_v.begin(), points_v.end(), [](const point_t& a, const point_t& b) { return a.t < b.t; });
-  for (const point_t& p : points_v) {
-    if (!th_v.empty() && p.t == th_v.back()) continue;
-    th_v.push_back(p.t);
-    pi_v.push_back(p.pi);
-  }
-  if (th_v.empty()) {
-    rep.skip = "no threshold lies inside the estimable range";
-    return false;
-  }
-  if (fit_out != nullptr) *fit_out = fit;
-  return true;
+  std::sort(thresholds_v.begin(), thresholds_v.end(),
+            [](const threshold_t& a, const threshold_t& b) { return a.distance < b.distance; });
+  const auto same_distance = [](const threshold_t& a, const threshold_t& b) { return a.distance == b.distance; };
+  thresholds_v.erase(std::unique(thresholds_v.begin(), thresholds_v.end(), same_distance), thresholds_v.end());
+  if (thresholds_v.empty()) result.skip = "no threshold lies inside the estimable range";
+  return result;
 }
 
-void apply_gamma_significance(record_t& r, const gamma_fit_t& fit)
+double gamma_pvalue(double d, const gamma_fit_t& fit)
 {
-  if (!is_valid_distance(r.d) || !(fit.shape > 0.0) || !(fit.scale > 0.0)) return;
-  if (!std::isfinite(fit.shape) || !std::isfinite(fit.scale)) return;
+  if (!is_valid_distance(d) || !(fit.shape > 0.0) || !(fit.scale > 0.0)) return nanx();
+  if (!std::isfinite(fit.shape) || !std::isfinite(fit.scale)) return nanx();
 
   double cdf = nanx();
   try {
-    cdf = hurdle_cdf(fit, r.d);
+    cdf = hurdle_cdf(fit, d);
   } catch (const std::exception&) {
-    return; // outside the fitted distribution domain: leave the row untested
+    return nanx();
   }
-  if (!std::isfinite(cdf)) return;
+  if (!std::isfinite(cdf)) return nanx();
 
-  r.p_gamma = std::clamp(2.0 * std::min(cdf, 1.0 - cdf), 0.0, 1.0);
+  return std::clamp(2.0 * std::min(cdf, 1.0 - cdf), 0.0, 1.0);
 }
 
 bool fit_background_gamma(const vec<double>& sample_v, gamma_fit_t& fit, size_t min_samples, double d_floor)
@@ -284,13 +272,11 @@ IntMap::IntMap(const map_opts& opts, const Sketch& sketch, const vec<qseq_t>& ba
   , sketch(sketch)
   , batch_v(batch_v)
   , k(sketch.get_k())
-  , hpos(sketch.get_h())
   , sketch_canonical(sketch.is_canonical())
 {
-  scratch_v.assign(hdist_bound + 1, 0);
 }
 
-void IntMap::build_null(ThreadPool& pool)
+void IntMap::build_null(ThreadPool& pool, const vec<double>& spurious_f_v)
 {
   if (opts.sample_size == 0) return;
 
@@ -315,22 +301,19 @@ void IntMap::build_null(ThreadPool& pool)
 
 void IntMap::map_sequences(std::ostream& sout, const str& rname, ThreadPool& pool)
 {
-  spurious_f_v = sketch.get_spurious_f(opts.hdist_th);
-  build_null(pool);
+  auto spurious_f_v = sketch.get_spurious_f(opts.hdist_th);
+  build_null(pool, spurious_f_v);
   if (bg.null_v.empty()) {
     report_skip(sout, rname, concat_msg("no valid background windows (sample-size=", opts.sample_size, ")"));
     return;
   }
   if (!place_thresholds(sout, rname)) return;
 
-  const size_t n_active = bg.th_v.size();
-  const cmlane_t dist_th = make_dist_th(bg.th_v);
-  params_t dparams(dist_th, opts.hdist_th, opts.tau, opts.bin_shift, opts.chisq);
-  dparams.n_active = static_cast<uint8_t>(n_active);
-  const llh_t llhf(k, hpos, sketch.get_rho(), opts.hdist_th, dist_th, true, spurious_f_v);
+  const auto dist_th = make_dist_th(bg.thresholds_v);
+  const llh_t llhf(k, sketch.get_h(), sketch.get_rho(), opts.hdist_th, dist_th, true, std::move(spurious_f_v));
 
   for (size_t bix = 0; bix < batch_v.size(); ++bix)
-    scan_sequence(dparams, llhf, bix);
+    scan_sequence(llhf, bix);
 
   benjamini_hochberg_intervals(records_v);
 
@@ -338,31 +321,28 @@ void IntMap::map_sequences(std::ostream& sout, const str& rname, ThreadPool& poo
   report_calls(sout, rname);
 }
 
-// Fills bg.th_v / bg.th_pi_v and the hurdle fit from the null sample, either from --levels or from
-// --thresholds, and reports them. False when the reference is skipped.
 bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
 {
   // The bar is a tenth of the windows that survived scoring, and never below min_fit_windows.
   const size_t min_samples = std::max<size_t>(min_fit_windows, bg.null_v.size() / sample_size_reqf);
   vec<lane_drop_t> drops_v;
   if (!opts.thresholds_v.empty()) {
-    // --thresholds: the given distances are the lanes; no detection runs. The null still anchors
-    // side/delta/p_interval, and the hurdle gamma is still fitted - but only to score p_gamma, so
-    // a rejected fit degrades to NaN instead of skipping the sketch.
-    bg.th_v = sorted_unique(opts.thresholds_v);
-    bg.th_pi_v.assign(bg.th_v.size(), nanx());
+    // Explicit thresholds can be scanned even when the fit for p_gamma is rejected.
+    bg.thresholds_v.clear();
+    for (double distance : sorted_unique(opts.thresholds_v))
+      bg.thresholds_v.push_back({distance});
     (void)fit_background_gamma(bg.null_v, bg.gamma_fit, min_samples, bg.d_floor);
   } else {
-    level_report_t level_rep;
-    const bool placed =
-      level_thresholds(bg.null_v, opts.levels_v, bg.th_v, bg.th_pi_v, min_samples, &bg.gamma_fit, bg.d_floor, &level_rep);
-    drops_v = std::move(level_rep.drops_v);
+    auto result = level_thresholds(bg.null_v, opts.levels_v, min_samples, bg.d_floor);
+    drops_v = std::move(result.drops_v);
     for (const auto& d : drops_v)
       warn_msg(rname, ": pi=", d.pi, ": ", d.low ? "lower" : "upper", " threshold dropped (", d.reason, ")");
-    if (!placed) {
-      report_skip(sout, rname, level_rep.skip);
+    if (!result.skip.empty()) {
+      report_skip(sout, rname, result.skip);
       return false;
     }
+    bg.thresholds_v = std::move(result.thresholds_v);
+    bg.gamma_fit = result.fit;
   }
   warn_unresolvable_lanes(rname);
   if (std::isfinite(bg.gamma_fit.shape)) {
@@ -375,183 +355,124 @@ bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
                " windows above the floor; thresholds are unstable (raise --sample-size)");
   }
   report_lanes(sout, rname, drops_v);
-  const size_t n_active = bg.th_v.size();
+  const size_t n_active = bg.thresholds_v.size();
   if (n_active == 0 || n_active > rwidth)
     error_exit(concat_msg("the threshold set yields ", n_active, " lanes; at most ", rwidth, " fit the register"));
   return true;
 }
 
-void IntMap::scan_sequence(const params_t& params, const llh_t& llhf, size_t bix)
+void IntMap::scan_sequence(const llh_t& llhf, size_t bix)
 {
-  const char* cseq = batch_v[bix].seq.data();
-  const uint64_t len = batch_v[bix].seq.size();
-  if (len < static_cast<uint64_t>(k)) {
-    warn_msg("query ", batch_v[bix].qid, ": skipped, shorter than the k-mer length (len=", len, ", k=", k, ")");
+  const auto& query = batch_v[bix];
+  const uint64_t len = query.seq.size();
+  if (len < k) {
+    warn_msg("query ", query.qid, ": skipped, shorter than the k-mer length (len=", len, ", k=", k, ")");
     return;
   }
 
   const uint64_t enmers = len - k + 1;
-  const uint64_t nbins = ceil_bins(enmers, params.bin_shift);
+  const uint64_t nbins = ceil_bins(enmers, opts.bin_shift);
   if (nbins < 2) {
-    warn_msg("query ", batch_v[bix].qid, ": skipped, fewer than two bins (len=", len, ", bin size=", params.bin_size, ")");
+    warn_msg("query ", query.qid, ": skipped, fewer than two bins (len=", len,
+             ", bin size=", uint64_t(1) << opts.bin_shift, ")");
     return;
   }
-  if (params.tau_bin > nbins)
-    warn_msg("query ", batch_v[bix].qid, ": -l exceeds the query; using the whole query as the minimum interval");
+  const uint64_t tau_bin = ceil_bins(opts.tau, opts.bin_shift);
+  if (tau_bin > nbins)
+    warn_msg("query ", query.qid, ": -l exceeds the query; using the whole query as the minimum interval");
+  const uint64_t min_bins = std::min(tau_bin, nbins);
 
-  // Minimum interval span in bins: extraction keeps a run only when `right - left >= tau_eff`, and
-  // the run then covers exactly the bins its score difference covers.
-  const uint64_t tau_eff = std::min(params.tau_bin, nbins);
-  const size_t first_record = records_v.size();
-  const scan_ctx_t ctx = make_scan_ctx(sketch, params.bin_shift, params.hdist_th);
-
-  // strands_v[0] is the forward (or canonical) strand; strand-aware sketches add the reverse one.
-  std::deque<ext_t> strands_v;
-  strands_v.emplace_back(params, llhf, nbins, enmers);
+  const auto ctx = make_scan_ctx(sketch, opts.bin_shift, opts.hdist_th);
+  const size_t n_active = bg.thresholds_v.size();
+  ext_t fw(llhf, nbins, n_active);
+  std::optional<ext_t> rc;
   if (sketch_canonical) {
-    scan_mers_range<true>(ctx, cseq, 0, enmers, intext_agg_t<cmlane_t>{strands_v[0], nullptr});
+    scan_mers_range<true>(ctx, query.seq.data(), 0, enmers, intext_agg_t{fw, nullptr});
   } else {
-    strands_v.emplace_back(params, llhf, nbins, enmers);
-    scan_mers_range<false>(ctx, cseq, 0, enmers, intext_agg_t<cmlane_t>{strands_v[0], &strands_v[1]});
+    rc.emplace(llhf, nbins, n_active);
+    scan_mers_range<false>(ctx, query.seq.data(), 0, enmers, intext_agg_t{fw, &*rc});
   }
 
-  vec<double> d_seq_v;
-  for (ext_t& ext : strands_v) {
-    ext.inclusive_scan();
-    ext.compute_prefhistsum();
-    vec<uint64_t> v_seq_v;
-    uint64_t u_seq = 0, t_seq = 0;
-    ext.total_histogram(v_seq_v, u_seq, t_seq);
-    d_seq_v.push_back(llhf.mle(v_seq_v.data(), u_seq));
-    ext.set_seq_distance(d_seq_v.back());
-    ext.extrema_scan();
-  }
+  const double d_fw = fw.prepare();
+  const double d_rc = rc ? rc->prepare() : nanx();
+  const double d_diff = rc ? strand_diff(d_fw, d_rc) : nanx();
 
-  for (size_t si = 0; si < strands_v.size(); ++si)
-    extract_intervals(strands_v[si], llhf, si == 1, tau_eff, bix);
-
-  const double d_diff = sketch_canonical ? nanx() : strand_diff(d_seq_v[0], d_seq_v[1]);
-  for (size_t ri = first_record; ri < records_v.size(); ++ri) {
-    record_t& r = records_v[ri];
-    r.d_seq = d_seq_v[r.is_rc ? 1 : 0];
-    r.d_diff = d_diff;
+  select_intervals(fw, min_bins);
+  score_intervals(fw, llhf, bix, enmers, false, d_fw, d_diff);
+  if (rc) {
+    select_intervals(*rc, min_bins);
+    score_intervals(*rc, llhf, bix, enmers, true, d_rc, d_diff);
   }
 }
 
-void IntMap::extract_intervals(ext_t& ext, const llh_t& llhf, bool is_rc, uint64_t tau_eff, size_t bix)
+void IntMap::select_intervals(ext_t& ext, uint64_t min_bins)
 {
-  if (opts.independent_levels) {
-    extract_lane_intervals(ext, llhf, is_rc, tau_eff, bix);
+  candidates_v.clear();
+  if (!opts.independent_levels) {
+    claim_intervals(ext, min_bins, false);
+    claim_intervals(ext, min_bins, true);
     return;
   }
-  for (const bool low_side : {true, false})
-    extract_iterative_intervals(ext, llhf, is_rc, tau_eff, bix, low_side);
-}
 
-// --independent-levels: every lane enumerates its own maximal runs over the whole sequence.
-void IntMap::extract_lane_intervals(ext_t& ext, const llh_t& llhf, bool is_rc, uint64_t tau_eff, size_t bix)
-{
-  const uint64_t nbins = ext.get_nbins();
-  // thrank_v lists every active lane, most extreme first (ordered against the sequence's own
-  // distance in set_seq_distance); both extraction modes walk the same order.
-  for (size_t ix : ext.get_thrank_v()) {
-    // The extractor's indices are the 0-based bin boundaries of the prefix sums: a run [a, b)
-    // covers bins a .. b-1, and `emit_record` takes the same range. Boundary 0 is allowed, so a run
-    // can cover the sequence's first k-mer; `nbins` is the last boundary.
-    ext.extract_intervals_mx(tau_eff, 0, nbins, ix);
-    ext.expand_intervals(opts.chisq, ix);
-    for (const auto& iv : ext.get_intervals_v(ix))
-      emit_record(ext, llhf, bix, iv.a, iv.b, ix, is_rc);
+  for (size_t lane : ext.get_thrank_v()) {
+    ext.clear_intervals();
+    ext.extract_intervals(min_bins, {0, ext.get_nbins()}, lane);
+    ext.merge_intervals(opts.chisq, lane);
+    for (const auto& bins : ext.get_intervals_v())
+      candidates_v.push_back({bins, lane});
   }
 }
 
-// Default gap-claiming mode: lanes are walked from the most extreme threshold inward, and each
-// lane extracts only in the gaps the earlier lanes left, so records do not repeat across
-// thresholds.
-void IntMap::extract_iterative_intervals(ext_t& ext,
-                                            const llh_t& llhf,
-                                            bool is_rc,
-                                            uint64_t tau_eff,
-                                            size_t bix,
-                                            bool low_side)
+void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
 {
+  // Low and high thresholds each claim ranges independently.
+  const size_t first = candidates_v.size();
   const uint64_t nbins = ext.get_nbins();
-  bp_v.clear();
+  const auto by_start = [](const candidate_t& a, const candidate_t& b) { return a.bins.a < b.bins.a; };
+  for (size_t lane : ext.get_thrank_v()) {
+    if (ext.is_high_lane(lane) != high) continue;
 
-  const auto& thrank = ext.get_thrank_v();
-  if (thrank.empty()) return;
-
-  auto run_range = [&](uint64_t a, uint64_t b, size_t ix) { ext.extract_intervals_mx(tau_eff, a, b, ix); };
-
-  size_t sbprev = 0;
-  auto merge_from = [&](size_t start) {
-    if (bp_v.size() <= start) return;
-    auto nit = std::next(bp_v.begin(), start);
-    auto cmp = [](const bp_t& a, const bp_t& b) { return a.a_bin < b.a_bin; };
-    std::sort(nit, bp_v.end(), cmp);
-    std::inplace_merge(bp_v.begin(), nit, bp_v.end(), cmp);
-  };
-
-  for (size_t ix : thrank) {
-    if (ext.is_high_lane(ix) == low_side) continue;
-    merge_from(sbprev);
-
-    // `bp_v` holds half-open 0-based bin ranges [a, b), the same range a record covers. Each gap
-    // is the unclaimed span between two claims, and only gaps that can still hold a full interval
-    // are searched. `prev` starts at boundary 0, so the first bin is searched too.
-    uint64_t prev = 0;
-    for (const auto& s : bp_v) {
-      if (s.a_bin >= prev + tau_eff) run_range(prev, s.a_bin, ix);
-      prev = std::max(prev, s.b_bin);
+    ext.clear_intervals();
+    uint64_t start = 0;
+    for (size_t i = first; i < candidates_v.size(); ++i) {
+      const auto& claimed = candidates_v[i].bins;
+      if (claimed.a >= start + min_bins) ext.extract_intervals(min_bins, {start, claimed.a}, lane);
+      start = std::max(start, claimed.b);
     }
-    if (nbins >= prev + tau_eff) run_range(prev, nbins, ix);
-    ext.expand_intervals(opts.chisq, ix);
+    if (nbins >= start + min_bins) ext.extract_intervals(min_bins, {start, nbins}, lane);
+    ext.merge_intervals(opts.chisq, lane);
 
-    const auto& iv_v = ext.get_intervals_v(ix);
-    const size_t nprev = bp_v.size();
-    for (const auto& iv : iv_v)
-      bp_v.push_back({iv.a, iv.b, ix});
-    sbprev = nprev;
+    const size_t previous_end = candidates_v.size();
+    for (const auto& bins : ext.get_intervals_v())
+      candidates_v.push_back({bins, lane});
+    if (candidates_v.size() == previous_end) continue;
+
+    // Merge this lane's claims into the sorted range for this side.
+    auto added = candidates_v.begin() + previous_end;
+    std::sort(added, candidates_v.end(), by_start);
+    std::inplace_merge(candidates_v.begin() + first, added, candidates_v.end(), by_start);
   }
-  merge_from(sbprev);
-
-  // No fallback records: if no level claims a region, it is simply not reported.
-  for (const auto& s : bp_v)
-    emit_record(ext, llhf, bix, s.a_bin, s.b_bin, s.ix, is_rc);
 }
 
-void IntMap::emit_record(ext_t& ext,
-                            const llh_t& llhf,
-                            size_t bix,
-                            uint64_t a_bin,
-                            uint64_t b_bin,
-                            size_t th_ix,
-                            bool is_rc)
+void IntMap::score_intervals(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t enmers,
+                             bool is_rc, double d_seq, double d_diff)
 {
-  const uint64_t L = batch_v[bix].seq.size();
-  const uint64_t enmers = L - k + 1;
+  const char strand = report_strand(is_rc, d_diff);
+  for (const auto& candidate : candidates_v) {
+    const auto counts = ext.counts(candidate.bins);
+    if (counts.v == 0) ++nunmapped;
+    double nll_mle = nanx();
+    const double d = counts.v == 0 ? nanx() : llhf.mle(counts.hist.data(), counts.u, &nll_mle);
+    double p_interval = nanx();
+    if (is_valid_distance(d) && is_valid_distance(bg.d_null)) {
+      const double nll_bg = llhf.nll(bg.d_null, counts.hist.data(), counts.u);
+      p_interval = lr_pvalue(likelihood_ratio_statistic(nll_bg, nll_mle));
+    }
 
-  // The scored range [a_bin, b_bin) is also the reported range, so the distance and the p-value
-  // describe exactly the interval the extractor selected.
-  uint64_t u = 0, t = 0;
-  ext.extract_histogram(a_bin, b_bin, scratch_v, u, t);
-  if (t == 0) ++nunmapped;
-
-  const double d = t == 0 ? nanx() : llhf.mle(scratch_v.data(), u);
-  double p_interval = nanx();
-  if (is_valid_distance(d) && is_valid_distance(bg.d_null)) {
-    const double nll_bg = llhf.nll(bg.d_null, scratch_v.data(), u);
-    const double nll_mle = llhf.nll(d, scratch_v.data(), u);
-    p_interval = lr_pvalue(likelihood_ratio_statistic(nll_bg, nll_mle));
+    const interval_t coords = bins_to_sequence_coordinates(candidate.bins, opts.bin_shift, enmers, k);
+    records_v.push_back({bix, coords, candidate.lane, is_rc, strand, d, d_seq,
+                         p_interval, nanx(), gamma_pvalue(d, bg.gamma_fit)});
   }
-
-  // get_coordinates takes the 1-based inclusive bin range covering the same k-mers.
-  const interval_t bin_iv{a_bin + 1, b_bin + 1};
-  const interval_t seq_iv = get_coordinates(bin_iv, opts.bin_shift, enmers, k);
-  records_v.emplace_back(bix, L, seq_iv, is_rc, d, th_ix);
-  record_t& r = records_v.back();
-  r.p_interval = p_interval;
-  if (std::isfinite(bg.gamma_fit.shape)) apply_gamma_significance(r, bg.gamma_fit);
 }
 
 // A skipped reference leaves one comment line in the output beside the stderr warning, so an empty
@@ -567,9 +488,9 @@ void IntMap::report_skip(std::ostream& sout, const str& rname, const str& why) c
 // --thresholds) and `# dropped<TAB>reference<TAB>side<TAB>distance<TAB>pi<TAB>reason`.
 void IntMap::report_lanes(std::ostream& sout, const str& rname, const vec<lane_drop_t>& drops_v) const
 {
-  for (size_t i = 0; i < bg.th_v.size(); ++i)
-    sout << "# threshold\t" << rname << '\t' << (bg.th_v[i] <= bg.d_null ? "low" : "high") << '\t' << bg.th_v[i] << '\t' << bg.th_pi_v[i]
-         << '\n';
+  for (const auto& threshold : bg.thresholds_v)
+    sout << "# threshold\t" << rname << '\t' << (threshold.distance <= bg.d_null ? "low" : "high") << '\t'
+         << threshold.distance << '\t' << threshold.pi << '\n';
   for (const lane_drop_t& d : drops_v)
     sout << "# dropped\t" << rname << '\t' << (d.low ? "low" : "high") << '\t' << d.distance << '\t' << d.pi << '\t'
          << d.reason << '\n';
@@ -578,7 +499,8 @@ void IntMap::report_lanes(std::ostream& sout, const str& rname, const vec<lane_d
 // Warn about kept lanes the estimator cannot reach: at or below the floor, or above the ceiling.
 void IntMap::warn_unresolvable_lanes(const str& rname) const
 {
-  for (const double t : bg.th_v) {
+  for (const auto& threshold : bg.thresholds_v) {
+    const double t = threshold.distance;
     if (std::isfinite(bg.d_floor) && !(t > bg.d_floor * (1.0 + 1e-12)))
       warn_msg(rname, ": threshold=", t, " is at or below the estimable floor (", bg.d_floor, "); expect no calls");
     else if (std::isfinite(bg.d_ceiling) && t > bg.d_ceiling)
@@ -625,7 +547,6 @@ void IntMap::report_calls(std::ostream& sout, const str& rname) const
 {
   size_t n_calls = 0;
   for (const auto& r : records_v) {
-    if (r.th_ix >= bg.th_v.size()) continue;
     write_call(sout, rname, r);
     if (is_valid_distance(r.d)) ++n_calls;
   }
@@ -640,9 +561,11 @@ void IntMap::write_call(std::ostream& sout, const str& rname, const record_t& r)
   const uint64_t n_kmers = interval_len >= k ? interval_len - k + 1 : 0;
 
   tsv_row row(sout);
-  row(batch_v[r.bix].qid)(r.L)(r.seq_iv.a)(r.seq_iv.b);
-  if (!sketch_canonical) row(report_strand(r.is_rc, r.d_diff))(static_cast<uint32_t>(r.is_rc));
-  row(rname)(bg.th_pi_v[r.th_ix])(bg.th_v[r.th_ix])(is_high_side(bg.th_v[r.th_ix], r.d_seq) ? "high" : "low");
+  const auto& query = batch_v[r.bix];
+  const auto& threshold = bg.thresholds_v[r.th_ix];
+  row(query.qid)(query.seq.size())(r.seq_iv.a)(r.seq_iv.b);
+  if (!sketch_canonical) row(r.strand)(static_cast<uint32_t>(r.is_rc));
+  row(rname)(threshold.pi)(threshold.distance)(is_high_side(threshold.distance, r.d_seq) ? "high" : "low");
   row(interval_len)(n_kmers);
 
   if (!is_valid_distance(r.d)) {
