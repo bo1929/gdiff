@@ -1,7 +1,5 @@
 # TODO
-- Simplify trace.
-- CLI consistency and refinement.
-- Make sketch positional as well and merge `-i`
+- Simplify trace and map.
 
 ## Map / detection
 

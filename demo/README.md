@@ -18,10 +18,10 @@ Create reference and query sketches, including sampled windows for `dist`:
 
 ```bash
 ./gdiff sketch \
-    -i demo/data/AG-894-M23_contigs.fasta.gz demo/data/AG-893-E15_contigs.fasta.gz \
+    demo/data/AG-894-M23_contigs.fasta.gz demo/data/AG-893-E15_contigs.fasta.gz \
     -o demo/output/references.gds
 
-./gdiff sketch -i demo/data/AG-899-N21_contigs.fasta.gz \
+./gdiff sketch demo/data/AG-899-N21_contigs.fasta.gz \
     -o demo/output/query.gds
 ```
 

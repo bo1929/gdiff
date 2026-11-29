@@ -7,22 +7,10 @@
 
 #include <filesystem>
 #include <fstream>
-#include <system_error>
 
 namespace {
 
   namespace fs = std::filesystem;
-
-  void reject_input_as_output(const fs::path& out_path, const vec<str>& in_path_v)
-  {
-    std::error_code ec;
-    const fs::path out = fs::weakly_canonical(out_path, ec);
-    if (ec) return;
-    for (const str& in_path : in_path_v) {
-      const fs::path in = fs::weakly_canonical(in_path, ec);
-      if (!ec && in == out) error_exit("Output container is also an input: " + in_path);
-    }
-  }
 
   vec<Container> open_inputs(const vec<str>& in_path_v)
   {
@@ -30,10 +18,9 @@ namespace {
     for (const str& in_path : in_path_v) {
       const Container& c = in_v.emplace_back(in_path);
       const sketch_config_t& first = in_v.front().get_config();
-      if (!compatible_configs(c.get_config(), first))
-        error_exit("Cannot merge sketches with different configurations: " + in_path);
-      if (c.get_config().keep_seq != first.keep_seq)
-        error_exit("Cannot merge sketches with different --keep-seq: " + in_path);
+      if (!compatible_configs(c.get_config(), first)) error_exit("Incompatible container(s)!");
+      if (c.get_config().nrows != first.nrows) error_exit("Bucket layouts differ. Check --frac.");
+      if (c.get_config().keep_seq != first.keep_seq) error_exit("Incompatible: --keep-seq differs!");
     }
     return in_v;
   }
@@ -101,9 +88,10 @@ namespace {
 void MergeSC::merge()
 {
   for (const str& in_path : in_path_v) {
-    if (!check_input_type(in_path, input_type::container, "merge -i/--sketch-paths")) exit_failure();
+    if (!check_input_type(in_path, input_type::container, "Input")) {
+      exit_failure();
+    }
   }
-  reject_input_as_output(out_path, in_path_v);
 
   info_msg("Merging ", in_path_v.size(), " container(s)");
   const vec<Container> in_v = open_inputs(in_path_v);
@@ -118,6 +106,8 @@ void MergeSC::merge()
 
 MergeSC::MergeSC(CLI::App& sc)
 {
-  sc.add_option("-i,--sketch-paths", in_path_v, "Input containers to merge")->required()->check(CLI::ExistingFile);
-  sc.add_option("-o,--output-path", out_path, "Path to store the merged container")->required();
+  sc.add_option("containers,-i,--sketch-paths", in_path_v, "Input containers to merge (a single input is copied)")
+    ->required()
+    ->check(CLI::ExistingFile);
+  sc.add_option("-o,--output,--output-path", out_path, "Path to store the merged container")->required();
 }

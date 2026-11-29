@@ -307,6 +307,16 @@ strip_comments "$WORK/dist_list.tsv" > "$WORK/dist_list.data"
 cmp -s "$WORK/dist_pos.data" "$WORK/dist_list.data" ||
   fail "dist --list-a/--list-b differ from the positional form"
 
+"$GDIFF" dist --list-a "$WORK/list_a.txt" "$sketch_b" > "$WORK/dist_mixed.tsv" 2>/dev/null
+cmp -s "$WORK/dist_pos.data" <(strip_comments "$WORK/dist_mixed.tsv") || fail "dist list A with positional B differs"
+"$GDIFF" dist "$sketch_a" --list-b "$WORK/list_b.txt" > "$WORK/dist_mixed.tsv" 2>/dev/null
+cmp -s "$WORK/dist_pos.data" <(strip_comments "$WORK/dist_mixed.tsv") || fail "dist positional A with list B differs"
+: > "$WORK/empty_b.txt"
+if "$GDIFF" dist "$sketch_a" --list-b "$WORK/empty_b.txt" -o "$WORK/empty_b.tsv" >/dev/null 2>&1; then
+  fail "dist accepted an empty set B"
+fi
+[ ! -e "$WORK/empty_b.tsv" ] || fail "dist opened output before rejecting set B"
+
 # The summary header names the per-direction statistics.
 [ "$(strip_comments "$WORK/dist_pos.tsv" | head -n 1 | cut -f3-9)" = \
   "$(printf 'd\td_median_ab\td_median_ba\td_mean_ab\td_mean_ba\td_highest_ab\td_highest_ba')" ] ||
@@ -347,9 +357,8 @@ echo "PASS: roll"
 
 # -- Phase 7: merge and info ---------------------------------------------------
 echo "=== Phase 7: merge and info ==="
-"$GDIFF" merge -i "$WORK/sketches/${names[0]}.gs" -i "$WORK/sketches/${names[1]}.gs" \
-  -o "$WORK/merged.gs" >/dev/null 2>&1
-"$GDIFF" info -i "$WORK/merged.gs" > "$WORK/info.txt" 2>/dev/null
+"$GDIFF" merge "$sketch_a" "$sketch_b" -o "$WORK/merged.gs" >/dev/null 2>&1
+"$GDIFF" info "$WORK/merged.gs" > "$WORK/info.txt" 2>/dev/null
 
 grep -qE '^Sketches:[[:space:]]+2$' "$WORK/info.txt" || fail "merged container does not hold two sketches"
 blocks="$(grep -c '^\[Sketch ' "$WORK/info.txt" || true)"
@@ -483,6 +492,44 @@ awk -F'\t' 'NR>1 { if ($3 < 20001) left++; if ($3 > 20050) right++ } END { exit 
 nrun_map "$WORK/nrun2.tsv" || fail "the second N-run map failed"
 cmp -s "$WORK/nrun.data" <(strip_comments "$WORK/nrun2.tsv") || fail "map output is not stable on an N-run query"
 echo "PASS: N-run splitting"
+
+# -- Phase 11: CLI inputs and output paths --------------------------------------
+echo "=== Phase 11: CLI inputs and output paths ==="
+mkdir "$WORK/cli"
+printf '>sample\nACGTTACGAGTCAGCATGTCAGATGCATGGCTACGTACGAGTAACGGT\n' > "$WORK/cli/query.fa"
+printf 'listed\tquery.fa\n' > "$WORK/cli/inputs.txt"
+"$GDIFF" sketch --input-list "$WORK/cli/inputs.txt" "$WORK/cli/query.fa" -l 0 \
+  --output "$WORK/cli/combined.gs" >/dev/null 2>&1
+(cd "$WORK" && "$SCRIPT_DIR/$GDIFF" info "$WORK/cli/combined.gs" -o -) > "$WORK/cli/info.txt"
+[ ! -e "$WORK/-" ] || fail "-o - created a file"
+grep -qE '^Sketches:[[:space:]]+2$' "$WORK/cli/info.txt" || fail "sketch lost mixed inputs"
+grep -qE '^  Name:[[:space:]]+listed$' "$WORK/cli/info.txt" || fail "sketch lost the list entry name"
+
+"$GDIFF" sketch -k 27 -w 31 -h 11 --frac 0.5 -l 500 "$WORK/cli/query.fa" \
+  -o "$WORK/cli/different_frac.gs" >/dev/null 2>&1
+if "$GDIFF" merge "$sketch_a" "$WORK/cli/different_frac.gs" -o "$WORK/cli/bad_merge.gs" >/dev/null 2>&1; then
+  fail "merge accepted different bucket layouts"
+fi
+[ ! -e "$WORK/cli/bad_merge.gs" ] || fail "merge opened output before checking bucket layouts"
+
+"$GDIFF" --version > "$WORK/version.txt" || fail "--version failed"
+[ -s "$WORK/version.txt" ] || fail "--version printed nothing"
+version="$(cat "$WORK/version.txt")"
+"$GDIFF" > "$WORK/help-bare.txt" 2> "$WORK/help-bare.err" || fail "gdiff without arguments failed"
+"$GDIFF" --help > "$WORK/help.txt" || fail "--help failed"
+cmp -s "$WORK/help-bare.txt" "$WORK/help.txt" || fail "gdiff without arguments differs from --help"
+[ ! -s "$WORK/help-bare.err" ] || fail "gdiff without arguments wrote to stderr"
+grep -Fq "gdiff $version" "$WORK/help.txt" || fail "--help omitted the version"
+for subcommand in sketch map dist merge info roll trace; do
+  "$GDIFF" "$subcommand" --help > "$WORK/help-$subcommand.txt" || fail "$subcommand --help failed"
+  grep -Fq "gdiff $version" "$WORK/help-$subcommand.txt" || fail "$subcommand --help omitted the version"
+  "$GDIFF" "$subcommand" > "$WORK/bare-$subcommand.txt" 2> "$WORK/bare-$subcommand.err" || fail "$subcommand without arguments failed"
+  cmp -s "$WORK/bare-$subcommand.txt" "$WORK/help-$subcommand.txt" || fail "$subcommand without arguments differs from --help"
+  [ ! -s "$WORK/bare-$subcommand.err" ] || fail "$subcommand without arguments wrote to stderr"
+done
+if grep -qE '^[[:blank:]]{20,}[^[:blank:]]' "$WORK/help.txt" "$WORK"/help-*.txt; then
+  fail "help contains a wrapped description"
+fi
 
 # -- Summary -------------------------------------------------------------------
 echo ""

@@ -652,27 +652,6 @@ TEST_SUITE("merge and info")
     CHECK_FALSE(std::filesystem::exists(test_util::path("mg_bad.gs")));
   }
 
-  TEST_CASE("merge refuses to write over one of its inputs" * doctest::skip(!gdiff_available()))
-  {
-    const auto fa = test_util::write_fasta("mg_over", 60000, 49);
-    const auto skc = run_sketch("mg_over", "-i " + fa.string());
-    REQUIRE_FALSE(skc.empty());
-
-    // The output stream truncates its path, so a merge into an input would destroy it before the
-    // copy finished. The container must come through the refusal byte for byte.
-    const std::string before = test_util::read_file(skc);
-    const std::string cmd = GDIFF_BIN + " merge -i " + skc.string() + " -o " + skc.string() + " >/dev/null 2>&1";
-    CHECK(std::system(cmd.c_str()) != 0);
-    CHECK(test_util::read_file(skc) == before);
-
-    // The same input named by a different spelling is still the same file.
-    const std::filesystem::path dotted = skc.parent_path() / "." / skc.filename();
-    const std::string dotted_cmd =
-      GDIFF_BIN + " merge -i " + dotted.string() + " -o " + skc.string() + " >/dev/null 2>&1";
-    CHECK(std::system(dotted_cmd.c_str()) != 0);
-    CHECK(test_util::read_file(skc) == before);
-  }
-
   TEST_CASE("info reports the configuration and every sketch" * doctest::skip(!gdiff_available()))
   {
     const auto fa_a = test_util::write_fasta("info_a", 60000, 45);

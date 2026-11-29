@@ -12,19 +12,15 @@
 #include <fstream>
 #include <iostream>
 
-// Debugging view of one query against one reference: a plain per-bin table (match counts, rolling
-// distance, derivative prefix sums) meant to be piped into a plotting script. Hidden from --help.
-// It scans with the same building blocks as `map` (scan_mers_range, LLH, IntExt) but has its own
-// options and defaults, does no background sampling and calls no intervals.
 class TraceSC
 {
 public:
   struct trace_opts
   {
-    uint64_t tau = 0;         // rolling-distance window in k-mers (-l, required)
-    uint64_t bin_shift = 3;   // bin width as a power of two (-b)
-    uint32_t hdist_th = 3;    // max Hamming distance for a k-mer to match (--hdist-th)
-    vec<double> thresholds_v; // one derivative lane per distance (--thresholds, required)
+    uint64_t tau = 0;
+    uint64_t bin_shift = 3;
+    uint32_t hdist_th = 3;
+    vec<double> thresholds_v;
   };
 
   explicit TraceSC(CLI::App& sc);
@@ -32,7 +28,6 @@ public:
   void trace();
 
 private:
-  // What one (sequence, strand) needs to be written.
   struct strand_view_t
   {
     const IntExt<cmlane_t>& ext;
@@ -58,12 +53,12 @@ private:
   std::filesystem::path output_path;
   std::ofstream output_file;
   std::ostream* output_stream = &std::cout;
-  str reference;          // -r: sketch name or 0-based index
-  str seq_name;           // --seq: restrict to this query sequence
-  vec<str> region_text_v; // --region as typed: bp, or a number with a k/kb/m/mb suffix
-  vec<uint64_t> region_v; // --region parsed: 1-based inclusive bp (start, end)
+  str reference;
+  str seq_name;
+  vec<str> region_text_v;
+  vec<uint64_t> region_v;
   vec<double> thresholds_sorted_v;
-  vec<str> lane_labels_v; // header suffix of each lane, e.g. "0.02"
+  vec<str> lane_labels_v;
   trace_opts opts;
 };
 

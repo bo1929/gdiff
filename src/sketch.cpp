@@ -309,6 +309,7 @@ void read_path_list(const std::filesystem::path& list_path, vec<str>& paths_v, v
     str name;
     std::filesystem::path entry;
     if (!parse_input_entry(line, name, entry)) continue;
+    if (entry.is_relative() && !match_url(entry.string())) entry = list_path.parent_path() / entry;
     paths_v.push_back(entry.string());
     names_v.push_back(std::move(name));
   }
@@ -366,7 +367,7 @@ void BaseLSH::set_nrows()
 bool SketchSC::validate_configuration()
 {
   bool is_invalid = false;
-  if (frac <= 0.0 || frac > 1.0) {
+  if (!(frac > 0.0 && frac <= 1.0)) {
     is_invalid = true;
     error_msg("--frac must be in (0, 1]; got ", frac);
   }
@@ -652,9 +653,11 @@ void SketchSC::process()
     paths_v.insert(paths_v.begin(), list_paths_v.begin(), list_paths_v.end());
     rnames_v.insert(rnames_v.begin(), list_names_v.begin(), list_names_v.end());
   }
-  if (paths_v.empty()) error_exit("No input files; pass -i <path> and/or --input-list <file>");
+  if (paths_v.empty()) error_exit("Missing input sequences.");
   for (const str& path : paths_v) {
-    if (!check_input_type(path, input_type::sequence, "-i/--input-path")) exit_failure();
+    if (match_url(path)) continue;
+    if (!std::filesystem::is_regular_file(path)) error_exit("Missing input: " + path);
+    if (!check_input_type(path, input_type::sequence, "Input")) exit_failure();
   }
 
   const uint64_t nsketches = paths_v.size();
@@ -726,23 +729,24 @@ void SketchSC::process()
 SketchSC::SketchSC(CLI::App& sc)
 {
   set_default_params();
-  sc.add_option("-i,--input-path", paths_v, "Input FASTA/FASTQ(+gzip) file(s) <path> (or URL)")
+  sc.add_option("inputs,-i,--input-path", paths_v, "Input FASTX files or URLs (+gzip)")
     ->check(url_validator | CLI::ExistingFile);
-  sc.add_option("--input-list", input_list_path, "Read inputs from a file, one per line: <name><TAB><path> or just <path>")
+  sc.add_option("--input-list", input_list_path, "Read inputs from a file, one <name><TAB><path> or <path> per line ")
     ->check(CLI::ExistingFile);
-  sc.add_option("-o,--output-path", sketch_path, "Path to store the resulting binary container")->required();
   sc.add_option("-k,--mer-len", k, "Length of k-mers [23]")->check(CLI::Range(19, 31));
-  sc.add_option("-w,--win-len", w, "Length of the minimizer window (w>=k) [k]")->check(CLI::PositiveNumber);
+  sc.add_option("-w,--win-len", w, "Length of the minimizer window (w >= k) [k]")->check(CLI::PositiveNumber);
   sc.add_option("-h,--num-positions", h, "Number of LSH positions [max(floor(k/2)-2, k-16)]")->check(CLI::PositiveNumber);
-  sc.add_option("--frac", frac, "Subsampling rate: keep k-mers LSH(x) < frac * 2^(2h) [0.33]")
+  sc.add_option("--frac", frac, "Subsampling rate: keep k-mers LSH(x) < frac * 2^(2h) [0.5]")
     ->check(CLI::Range(std::numeric_limits<double>::min(), 1.0));
   sc.add_flag(
     "--canonical,!--no-canonical", canonical, "Canonical k-mers by default; --no-canonical uses the reference strand");
+  sc.add_flag("--ignore-spurious", params.ignore_spurious, "Do not estimate the per-genome spurious-hit correction [off]");
   sc.add_option("-l", params.tau, "Length of sampled windows in k-mers; 0 stores buckets only [333]")
     ->check(CLI::NonNegativeNumber);
-  sc.add_option("--sample-size", params.sample_size, "Windows sampled across each genome [333]")->check(CLI::Range(1, 65535));
-  sc.add_flag("--ignore-spurious", params.ignore_spurious, "Do not estimate the per-genome spurious-hit correction [off]");
+  sc.add_option("--sample-size", params.sample_size, "Maximum number of windows sampled across each input [500]")
+    ->check(CLI::Range(1, 65535));
   sc.add_flag("--keep-seq,!--no-keep-seq", params.keep_seq, "Use a compact format; a bit slower but uses less memory");
+  sc.add_option("-o,--output,--output-path", sketch_path, "Path to store the resulting binary container")->required();
   sc.callback([&]() {
     // -w and -h are independent: each falls back to its own k-derived default.
     if (!(sc.count("-w") + sc.count("--win-len"))) {

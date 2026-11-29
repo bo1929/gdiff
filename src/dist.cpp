@@ -361,23 +361,6 @@ void DistSC::resolve_list(const std::filesystem::path& path, vec<uint32_t>& out)
   }
 }
 
-void DistSC::resolve_set(const std::filesystem::path& container_path,
-                         const std::filesystem::path& list_path,
-                         char set,
-                         vec<uint32_t>& out)
-{
-  // The CLI already rejects a set given both ways.
-  if (!list_path.empty()) {
-    resolve_list(list_path, out);
-  } else if (!container_path.empty()) {
-    if (!is_container_file(container_path)) {
-      error_exit(
-        concat_msg("Not a sketch container: ", container_path.string(), "; pass a list of containers with --list-", set));
-    }
-    resolve_container(container_path, out);
-  }
-}
-
 // Every container needs windows and must be comparable with the first one.
 void DistSC::require_comparable_entries() const
 {
@@ -487,10 +470,6 @@ void DistSC::score_pairs(ThreadPool& pool, const vec<Sketch>& targets_v, vec<pai
 
 void DistSC::estimate_distances()
 {
-  if (set_a_v.empty()) {
-    error_exit("Set A is empty; nothing to compare");
-  }
-
   auto dedup = [](vec<uint32_t>& v) {
     std::sort(v.begin(), v.end());
     v.erase(std::unique(v.begin(), v.end()), v.end());
@@ -504,6 +483,7 @@ void DistSC::estimate_distances()
     info_msg("Comparing ", set_a_v.size(), " sketch(es) in set A against ", set_b_v.size(), " in set B");
   }
   require_comparable_entries();
+  open_output(output_file, output_path, output_stream);
 
   ThreadPool pool(std::max(1u, num_threads));
   const vec<Sketch> targets_v = load_query_sketches(pool);
@@ -534,35 +514,37 @@ void DistSC::estimate_distances()
 
 void DistSC::dist()
 {
-  if (container_a_path.empty() && list_a_path.empty()) {
-    error_exit("No set A given: pass a sketch container, or --list-a");
-  }
-  resolve_set(container_a_path, list_a_path, 'a', set_a_v);
-  resolve_set(container_b_path, list_b_path, 'b', set_b_v);
+  auto next = container_paths_v.begin();
+  auto resolve = [&](const std::filesystem::path& list, vec<uint32_t>& set) {
+    if (!list.empty()) {
+      resolve_list(list, set);
+    } else {
+      if (next == container_paths_v.end()) return false;
+      const auto& path = *next++;
+      if (!is_container_file(path)) error_exit("Not a sketch container: " + path.string());
+      resolve_container(path, set);
+    }
+    return true;
+  };
+  resolve(list_a_path, set_a_v);
+  if (set_a_v.empty()) error_exit("Set A is empty.");
+  if (resolve(list_b_path, set_b_v) && set_b_v.empty()) error_exit("Set B is empty.");
   estimate_distances();
 }
 
 DistSC::DistSC(CLI::App& sc)
 {
-  sc.description("Compare sketches between sets A and B, or within set A when B is omitted");
-  sc.add_option("sketch-a", container_a_path, "Sketch container for set A (omit when using --list-a)")
-    ->check(CLI::ExistingFile);
-  sc.add_option("sketch-b", container_b_path, "Sketch container for set B (omit when using --list-b)")
-    ->check(CLI::ExistingFile);
-  sc.add_option("--list-a", list_a_path, "Set A as a list file of sketch containers")
-    ->excludes("sketch-a")
-    ->check(CLI::ExistingFile);
-  sc.add_option("--list-b", list_b_path, "Set B as a list file of sketch containers")
-    ->excludes("sketch-b")
-    ->check(CLI::ExistingFile);
+  sc.description("Pairwise distances across (AxB) or within (AxA) sets (without B)");
+  sc.add_option("containers", container_paths_v, "Sketches for A and B (optional), in order")->check(CLI::ExistingFile);
+  sc.add_option("--list-a", list_a_path, "Set A as a file with a list sketches")->check(CLI::ExistingFile);
+  sc.add_option("--list-b", list_b_path, "Set B as a file with a list sketches")->check(CLI::ExistingFile);
   sc.add_option("--hdist-th", params.hdist_th, "Max. Hamming distance for k-mer search [3 (<20Mbp) or 2 (>20Mb)]");
   sc.add_option("--lr-th", params.lr_th, "Likelihood-ratio cut for the reconciliation filter [6.635]");
   sc.add_option("--min-portion", params.min_portion, "Filter only if at least --min-portion exceeds --lr-th [0.66]");
-  sc.add_option("-o,--output-path", output_path, "Write output to a file at <path> [stdout]");
   sc.add_flag("--output-samples", params.output_samples, "Write per-window sample lines instead of per-pair summaries");
+  sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();
-    open_output(output_file, output_path, output_stream);
   });
 }
 
@@ -576,6 +558,9 @@ bool DistSC::validate_configuration()
   };
 
   const bool is_hdist_valid = !params.hdist_th || *params.hdist_th <= hdist_bound;
+  const size_t open_sets = size_t(list_a_path.empty()) + size_t(list_b_path.empty());
+  require(container_paths_v.size() <= open_sets, "Too many containers for sets A and B.");
+  require(!list_a_path.empty() || !container_paths_v.empty(), "Missing set A.");
   require(is_hdist_valid, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th.value_or(0));
   require(params.lr_th >= 0.0, "--lr-th must be non-negative; got ", params.lr_th);
   require(

@@ -66,10 +66,10 @@ private:
   const uint64_t cbins;
   const size_t nact;
   Histogram hist;
-  vec<T> fdps_v;   // first derivative prefix sum, C[0] = 0
-  vec<T> sdps_v;   // second derivative prefix sum, S[0] = 0
-  vec<T> fdpmax_v; // prefix maxima of C
-  vec<T> fdsmin_v; // suffix minima of C
+  vec<T> fdps_v;             // first derivative prefix sum, C[0] = 0
+  vec<T> sdps_v;             // second derivative prefix sum, S[0] = 0
+  vec<T> fdpmax_v;           // prefix maxima of C
+  vec<T> fdsmin_v;           // suffix minima of C
   vec<size_t> thrank_v;      // lanes in extraction order
   arr<bool, WIDTH> side_v{}; // T : high side, F : low side (or invalid?)
   vec<interval_t> intervals_v;

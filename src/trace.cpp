@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 
 #include "distance.hpp"
@@ -20,7 +21,6 @@ namespace {
 
   uint64_t bins_for(uint64_t len, uint64_t bin_shift) { return (len + (uint64_t(1) << bin_shift) - 1) >> bin_shift; }
 
-  // Threshold values as a SIMD lane vector, padded with d_eps in the unused lanes.
   cmlane_t make_lanes(const vec<double>& thresholds_v)
   {
     cmlane_t lanes{};
@@ -30,7 +30,6 @@ namespace {
     return lanes;
   }
 
-  // Feeds the scan into one IntExt per strand, the way `map` does.
   struct trace_agg_t
   {
     IntExt<cmlane_t>& fw;
@@ -44,8 +43,6 @@ namespace {
     }
   };
 
-  // A coordinate in base pairs: "49200", "49.2k", "49.2kb", "1m", "100bp". The suffixes are case-insensitive;
-  // k is 1000 and m is 1000000. The value must come out as a whole number of bp.
   std::optional<uint64_t> parse_coordinate(const str& text)
   {
     size_t i = 0;
@@ -64,7 +61,7 @@ namespace {
       return std::nullopt;
     }
     const auto ndots = std::count(number.begin(), number.end(), '.');
-    if (number.size() == static_cast<size_t>(ndots) || ndots > 1) return std::nullopt; // no digits, or two dots
+    if (number.size() == static_cast<size_t>(ndots) || ndots > 1) return std::nullopt;
 
     const long double value = std::strtold(number.c_str(), nullptr) * factor;
     if (!(value < 1e15L)) return std::nullopt;
@@ -73,7 +70,6 @@ namespace {
     return static_cast<uint64_t>(whole);
   }
 
-  // Non-finite values are NA, as in `map`.
   void put(tsv_row& row, double value)
   {
     if (std::isfinite(value)) {
@@ -83,7 +79,7 @@ namespace {
     }
   }
 
-} // namespace
+}
 
 bool TraceSC::validate_configuration()
 {
@@ -99,39 +95,39 @@ bool TraceSC::validate_configuration()
 
   const vec<double>& th_v = opts.thresholds_v;
   require(!th_v.empty() && th_v.size() <= max_lanes, "--thresholds takes 1 to ", max_lanes, " values; got ", th_v.size());
-  for (size_t i = 0; i < th_v.size(); ++i)
-    require(th_v[i] > LB && th_v[i] < UB, "--thresholds[", i, "] must be in (0, ", UB, "); got ", th_v[i]);
+  require(std::all_of(th_v.begin(), th_v.end(), [](double t) { return t > LB && t < UB; }),
+          "--thresholds must be in (",
+          std::setprecision(8),
+          LB,
+          ", ",
+          UB,
+          ").");
+  if (!is_valid) return false;
   thresholds_sorted_v = th_v;
   std::sort(thresholds_sorted_v.begin(), thresholds_sorted_v.end());
   require(std::adjacent_find(thresholds_sorted_v.begin(), thresholds_sorted_v.end()) == thresholds_sorted_v.end(),
           "--thresholds values must be unique");
 
-  lane_labels_v.clear();
-  for (const double t : thresholds_sorted_v)
-    lane_labels_v.push_back(concat_msg(t));
-  vec<str> labels_v = lane_labels_v;
-  std::sort(labels_v.begin(), labels_v.end());
-  require(std::adjacent_find(labels_v.begin(), labels_v.end()) == labels_v.end(),
-          "--thresholds values must differ in their first six digits (they name the output columns)");
+  for (int precision = 6; precision <= std::numeric_limits<double>::max_digits10; ++precision) {
+    lane_labels_v.clear();
+    for (const double t : thresholds_sorted_v)
+      lane_labels_v.push_back(concat_msg(std::setprecision(precision), t));
+    if (std::adjacent_find(lane_labels_v.begin(), lane_labels_v.end()) == lane_labels_v.end()) break;
+  }
 
   if (!region_text_v.empty()) {
     require(region_text_v.size() == 2, "--region takes START and END");
     region_v.clear();
     for (size_t i = 0; i < region_text_v.size(); ++i) {
       const std::optional<uint64_t> bp = parse_coordinate(region_text_v[i]);
-      require(bp.has_value(),
-              "--region ",
-              (i == 0 ? "START" : "END"),
-              " '",
-              region_text_v[i],
-              "' is not a whole number of bp; use bp or a k/kb/m/mb suffix, e.g. 49200 or 49.2kb");
+      require(bp.has_value(), "Invalid region coordinate: ", region_text_v[i]);
       if (bp) region_v.push_back(*bp);
     }
     if (region_v.size() == 2) {
       require(region_v[0] >= 1, "--region START must be at least 1 (1-based); got ", region_v[0]);
       require(region_v[0] <= region_v[1], "--region START must not exceed END; got ", region_v[0], " ", region_v[1]);
     }
-    require(!seq_name.empty(), "--region needs --seq to say which sequence it refers to");
+    require(!seq_name.empty(), "--region needs --seq.");
   }
   return is_valid;
 }
@@ -141,12 +137,7 @@ uint32_t TraceSC::resolve_reference(const Container& file) const
   const uint32_t n = file.size();
   if (reference.empty()) {
     if (n == 1) return 0;
-    const uint32_t shown = std::min<uint32_t>(n, 8);
-    str names;
-    for (uint32_t i = 0; i < shown; ++i)
-      names += (i ? ", " : "") + file.open(i, SketchLoad::Buckets).get_rname();
-    if (n > shown) names += ", ...";
-    error_exit(concat_msg("Container has ", n, " sketches; pick one with -r NAME_OR_INDEX (", names, ")"));
+    error_exit("Use -r to select a reference.");
   }
 
   for (uint32_t i = 0; i < n; ++i)
@@ -177,9 +168,6 @@ void TraceSC::write_header(std::ostream& os, bool canonical) const
   os << '\n';
 }
 
-// One row per bin of rows [row_lo, row_hi). The cumulative columns are the derivative prefix sums at
-// the bin's right edge; d_roll is the MLE over the -l window that is centered on the bin (a window
-// of w bins starts (w - 1) / 2 bins before it) and is NA where that window leaves the sequence.
 void TraceSC::write_strand(const qseq_t& query,
                            const Sketch& sketch,
                            const LLH<cmlane_t>& llhf,
@@ -246,7 +234,6 @@ void TraceSC::trace_sequence(const qseq_t& query, const Sketch& sketch, const LL
   const uint64_t nbins = bins_for(enmers, opts.bin_shift);
   if (bins_for(opts.tau, opts.bin_shift) > nbins) warn_msg("query ", query.qid, ": -l exceeds the sequence; d_roll is NA");
 
-  // All bins, or the contiguous run that overlaps --region.
   uint64_t row_lo = 0;
   uint64_t row_hi = nbins;
   if (!region_v.empty()) {
@@ -287,8 +274,8 @@ void TraceSC::trace_sequence(const qseq_t& query, const Sketch& sketch, const LL
 
 void TraceSC::trace()
 {
-  if (!check_input_type(query_path, input_type::sequence, "trace query-path (first positional)")) exit_failure();
-  if (!check_input_type(sketch_path, input_type::container, "trace sketch-path (second positional)")) exit_failure();
+  if (!check_input_type(query_path, input_type::sequence, "Query")) exit_failure();
+  if (!check_input_type(sketch_path, input_type::container, "Reference")) exit_failure();
   const Container file(sketch_path);
   if (file.size() == 0) error_exit("Container has no sketches: " + sketch_path.string());
 
@@ -306,6 +293,8 @@ void TraceSC::trace()
   const LLH<cmlane_t> llhf(
     k, h, sketch.get_rho(), opts.hdist_th, make_lanes(thresholds_sorted_v), true, sketch.get_spurious_f(opts.hdist_th));
 
+  QSeq qs(query_path.string());
+  open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
   set_precision(os, 7);
   write_header(os, sketch.is_canonical());
@@ -325,7 +314,6 @@ void TraceSC::trace()
            pool.size(),
            " thread(s)");
 
-  QSeq qs(query_path.string());
   bool matched = seq_name.empty();
   bool more = true;
   while (more && (seq_name.empty() || !matched)) {
@@ -347,41 +335,30 @@ void TraceSC::trace()
 
 TraceSC::TraceSC(CLI::App& sc)
 {
-  // Lets a validator (the Number check below) end a multi-value option, so the positionals can follow it.
   sc.validate_optional_arguments();
-  sc.add_option("query-path", query_path, "Query FASTA/FASTQ (+gzip) <path>")->required()->check(CLI::ExistingFile);
-  sc.add_option("sketch-path", sketch_path, "Reference sketch container <path>")->required()->check(CLI::ExistingFile);
-  sc.add_option("-l", opts.tau, "Window length in k-mers for the rolling distance d_roll")
-    ->required()
-    ->check(CLI::PositiveNumber);
-  // The Number check ends the list at the first non-number, so the positionals after it are not
-  // swallowed; the range is validated in validate_configuration.
-  sc.add_option("--thresholds",
-                opts.thresholds_v,
-                "Distances in (0, 0.5), one derivative lane (columns C_<t> and S_<t>) each; up to 8")
-    ->required()
-    ->expected(1, static_cast<int>(max_lanes))
-    ->check(CLI::Number);
-  sc.add_option("-b,--bin-shift", opts.bin_shift, "Bin width as a power of two in k-mers (0 = one k-mer per bin) [3]");
-  sc.add_option("--hdist-th", opts.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
-  sc.add_option("-r,--reference", reference, "Sketch name or 0-based index; needed when the container has several");
+  sc.add_option("query", query_path, "Query FASTA/FASTQ (+gzip) <path>")->required()->check(CLI::ExistingFile);
+  sc.add_option("ref", sketch_path, "Reference sketch container <path>")->required()->check(CLI::ExistingFile);
+  sc.add_option("-r,--reference", reference, "Sketch name or 0-based index (needed when the container has several)");
   sc.add_option("--seq", seq_name, "Only trace the query sequence with this name [all]");
   sc.add_option("--region",
                 region_text_v,
-                "Only report bins overlapping START END (1-based, inclusive, bp; k/kb and m/mb suffixes allowed, "
-                "e.g. 49.2kb 52kb); needs --seq")
+                "Only report bins overlapping START END (1-based, inclusive, in bp). "
+                "The k/kb and m/mb suffixes are allowed (e.g. 49.2kb 52kb). Requires --seq.")
     ->expected(2)
-    // A value that is not a coordinate ends the list, so the positionals can follow it (see --thresholds).
-    ->check(
-      [](const str& text) {
-        return parse_coordinate(text)
-                 ? str()
-                 : concat_msg("'", text, "' is not a whole number of bp (use bp or a k/kb/m/mb suffix)");
-      },
-      "COORDINATE");
-  sc.add_option("-o,--output-path", output_path, "Write output to a file at <path> [stdout]");
+    ->check([](const str& text) { return parse_coordinate(text) ? str() : "Invalid coordinate: " + text; }, "COORDINATE");
+  sc.add_option("-l", opts.tau, "Window length in k-mers for the rolling distance d_roll")
+    ->required()
+    ->check(CLI::PositiveNumber);
+  sc.add_option("-b,--bin-shift", opts.bin_shift, "Bin width as a power of two in k-mers (0 = one k-mer per bin) [3]");
+  sc.add_option("--thresholds",
+                opts.thresholds_v,
+                "Up to eight distinct distances in (1e-7, 0.4999999), one derivative lane (columns C_<t> and S_<t>) each")
+    ->required()
+    ->expected(1, static_cast<int>(max_lanes))
+    ->check(CLI::Number);
+  sc.add_option("--hdist-th", opts.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
+  sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();
-    open_output(output_file, output_path, output_stream);
   });
 }

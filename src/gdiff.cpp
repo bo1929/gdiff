@@ -19,21 +19,25 @@ static int run(int argc, char** argv)
   std::cin.tie(nullptr);
 
   CLI::App app{"gdiff"};
-  app.set_help_flag("--help");
+  // app.formatter(std::make_shared<single_line_help>());
+  app.set_help_flag("--help", "Print this help message and exit");
+  app.set_version_flag("--version", gdiff_version, "Print the gdiff version and exit");
+  app.footer(str("gdiff ") + gdiff_version);
+  app.failure_message([](const CLI::App*, const CLI::Error& e) { return str(e.what()) + '\n'; });
   app.fallthrough();
 
-  app.add_flag("--verbose,!--no-verbose", verbose, "Report progress even when stderr is not a terminal and details");
   app.require_subcommand(1);
-  app.add_option("--seed", seed, "Random seed for the LSH and other parts with randomness [0]");
-  app.callback([&]() { init_thread_rng(0); });
   app.add_option("-t,--num-threads", num_threads, "Worker threads per subcommand [1]");
+  app.add_option("--seed", seed, "Random seed for LSH and other randomized steps [0]");
+  app.add_flag("--verbose", verbose, "Show details and report progress");
+  app.callback([&]() { init_thread_rng(0); });
 
   auto& sc_sketch = *app.add_subcommand("sketch", "Create sketches from FASTA/FASTQ files");
-  auto& sc_map = *app.add_subcommand("map", "Map queries and extract distance-based patterns from sketches");
   auto& sc_dist = *app.add_subcommand("dist", "Summarize MLE distances between sketches");
-  auto& sc_merge = *app.add_subcommand("merge", "Merge containers into one");
-  auto& sc_info = *app.add_subcommand("info", "Show metadata for all sketches in a container");
   auto& sc_roll = *app.add_subcommand("roll", "Roll a window over queries and report per-window MLE distances");
+  auto& sc_map = *app.add_subcommand("map", "Map queries and extract distance-based patterns");
+  auto& sc_info = *app.add_subcommand("info", "Show metadata for all sketches in a container");
+  auto& sc_merge = *app.add_subcommand("merge", "Merge containers into a joint one");
   // A debugging aid for plots (see test/trace/), not part of the documented interface: hidden from --help.
   auto& sc_trace = *app.add_subcommand("trace", "Print per-bin scan statistics of a query against one reference");
   sc_trace.group("");
@@ -45,6 +49,18 @@ static int run(int argc, char** argv)
   InfoSC gdiff_info(sc_info);
   RollSC gdiff_roll(sc_roll);
   TraceSC gdiff_trace(sc_trace);
+
+  if (argc == 1) {
+    app.name(argv[0]);
+    std::cout << app.help();
+    return 0;
+  }
+  if (argc == 2) {
+    if (const auto* subcommand = app.get_subcommand_no_throw(argv[1])) {
+      std::cout << subcommand->help(argv[0]);
+      return 0;
+    }
+  }
 
   CLI11_PARSE(app, argc, argv);
   invocation.clear();

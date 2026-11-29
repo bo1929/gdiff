@@ -13,6 +13,7 @@ public:
 
 private:
   std::filesystem::path sketch_path;
+  std::filesystem::path output_path;
 };
 
 #endif

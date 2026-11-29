@@ -90,11 +90,6 @@ private:
 
   void resolve_container(const std::filesystem::path& path, vec<uint32_t>& out);
   void resolve_list(const std::filesystem::path& path, vec<uint32_t>& out);
-  // `set` is 'a' or 'b'; the set comes from a positional container or from a list file.
-  void resolve_set(const std::filesystem::path& container_path,
-                   const std::filesystem::path& list_path,
-                   char set,
-                   vec<uint32_t>& out);
 
   // Every unordered pair within set A, or the cross product of A and B.
   void estimate_distances();
@@ -111,8 +106,7 @@ private:
   vec<entry_t> entries_v;
   vec<uint32_t> set_a_v;
   vec<uint32_t> set_b_v;
-  std::filesystem::path container_a_path;
-  std::filesystem::path container_b_path;
+  vec<std::filesystem::path> container_paths_v;
   std::filesystem::path list_a_path;
   std::filesystem::path list_b_path;
   std::filesystem::path output_path;

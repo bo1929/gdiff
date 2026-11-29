@@ -35,17 +35,15 @@ inline void close_progress_line()
 // Progress line "<label> <done>/<total>..."; silent unless stderr is a TTY or --verbose.
 inline void progress_continue(const std::string& label, uint64_t done, uint64_t total)
 {
-  if (!stderr_is_tty() && !verbose) return;
-  std::cerr << '\r' << label << ' ' << done << '/' << total << "..." << std::flush;
-  progress_line_open() = true;
+  const bool interactive = stderr_is_tty();
+  if (!interactive && !verbose) return;
+  if (interactive) std::cerr << '\r';
+  std::cerr << label << ' ' << done << '/' << total << (interactive ? "..." : "...\n") << std::flush;
+  if (interactive) progress_line_open() = true;
 }
 
 // Finish a progress line; pairs with progress_continue().
-inline void progress_done()
-{
-  if (stderr_is_tty() || verbose) std::cerr << '\n';
-  progress_line_open() = false;
-}
+inline void progress_done() { close_progress_line(); }
 
 inline std::string concat_msg() { return {}; }
 

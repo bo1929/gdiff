@@ -247,6 +247,7 @@ void RollSC::roll()
 
   // One shared config per container, so the header shape is known before the loop.
   const bool canonical = file.get_config().canonical;
+  open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
   write_provenance(os);
   if (canonical) {
@@ -317,18 +318,18 @@ bool RollSC::validate_configuration()
 
 RollSC::RollSC(CLI::App& sc)
 {
-  sc.add_option("query-path", query_path, "Query FASTA/FASTQ (+gzip) <path> to roll the window over")
+  sc.add_option("query-path", query_path, "Query FASTA/FASTQ file (+gzip) <path> to roll the window over")
     ->required()
     ->check(CLI::ExistingFile);
   sc.add_option("sketch-path", sketch_path, "Reference sketch container <path>")->required()->check(CLI::ExistingFile);
-  sc.add_option("-l", params.tau, "Window length in k-mers")->required()->check(CLI::PositiveNumber);
-  sc.add_option("-s", params.step, "Step between consecutive window starts [-l]")->check(CLI::PositiveNumber);
+  sc.add_option("-l", params.tau, "Rolling window length in k-mers")->required()->check(CLI::PositiveNumber);
+  sc.add_option("-s,--step", params.step, "Step between consecutive window starts [same value as -l]")
+    ->check(CLI::PositiveNumber);
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]")
     ->check(CLI::Range(0, static_cast<int>(hdist_bound)));
-  sc.add_option("-o,--output-path", output_path, "Write output to a file at <path> [stdout]");
+  sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!sc.count("-s")) params.step = params.tau;
     if (!validate_configuration()) exit_failure();
-    open_output(output_file, output_path, output_stream);
   });
 }

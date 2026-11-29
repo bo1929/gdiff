@@ -708,16 +708,21 @@ bool MapSC::validate_configuration()
     error_msg(msg...);
   };
 
-  is_valid &= check_input_type(query_path, input_type::sequence, "map query-path (first positional)");
-  is_valid &= check_input_type(sketch_path, input_type::container, "map sketch-path (second positional)");
+  is_valid &= check_input_type(query_path, input_type::sequence, "Query");
+  is_valid &= check_input_type(sketch_path, input_type::container, "Reference");
 
   if (!params.thresholds_v.empty()) {
     // --thresholds replaces --levels: the distances are given, so there is no tail budget to
     // check, only the lane count, the distance domain and uniqueness.
     const vec<double>& th_v = params.thresholds_v;
     require(th_v.size() <= max_thresholds, "--thresholds accepts at most ", max_thresholds, " values; got ", th_v.size());
-    for (size_t i = 0; i < th_v.size(); ++i)
-      require(th_v[i] > LB && th_v[i] < UB, "--thresholds[", i, "] must be in (0, ", UB, "); got ", th_v[i]);
+    require(std::all_of(th_v.begin(), th_v.end(), [](double t) { return t > LB && t < UB; }),
+            "--thresholds must be in (",
+            std::setprecision(8),
+            LB,
+            ", ",
+            UB,
+            ").");
     require(sorted_unique(th_v).size() == th_v.size(), "--thresholds values must be unique");
   } else {
     const vec<double>& levels_v = params.levels_v;
@@ -728,23 +733,16 @@ bool MapSC::validate_configuration()
     require(sorted_unique(levels_v).size() == levels_v.size(), "--levels values must be unique");
     for (const double pi : levels_v) {
       const double expected = static_cast<double>(params.sample_size) * pi;
-      if (expected < 1.0)
-        warn_msg("--levels ",
-                 pi,
-                 ": only ~",
-                 expected,
-                 " background windows expected in each tail with --sample-size ",
-                 params.sample_size,
-                 " (raise --sample-size)");
+      if (expected < 1.0) warn_msg("Only ~", expected, " windows per tail at level ", pi, ". Raise --sample-size.");
     }
   }
 
   require(
     params.sample_size >= min_sample_size, "--sample-size must be at least ", min_sample_size, "; got ", params.sample_size);
   require(params.hdist_th <= hdist_bound, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th);
-  is_valid &= validate_binning(params.bin_shift, params.tau);
-  const uint64_t bin_size = (params.bin_shift <= 16) ? (uint64_t(1) << params.bin_shift) : 0;
-  const uint64_t tau_bin = (bin_size > 0) ? ceil_bins(params.tau, params.bin_shift) : 0;
+  if (!validate_binning(params.bin_shift, params.tau)) return false;
+  const uint64_t bin_size = uint64_t(1) << params.bin_shift;
+  const uint64_t tau_bin = ceil_bins(params.tau, params.bin_shift);
   if (bin_size > 1 && tau_bin * bin_size != params.tau)
     warn_msg(
       "-l ", params.tau, " is rounded up to ", tau_bin * bin_size, " k-mers: intervals span whole bins of ", bin_size);
@@ -757,14 +755,14 @@ void MapSC::map()
   const Container file(sketch_path);
   const uint32_t nsketches = file.size();
 
-  set_precision(*output_stream, 5);
-  write_provenance(*output_stream);
-
   QSeq qs(query_path, std::numeric_limits<uint64_t>::max());
   while (qs.read_next_batch()) {
   }
   const vec<qseq_t>& batch_v = qs.get_batch_v();
 
+  open_output(output_file, output_path, output_stream);
+  set_precision(*output_stream, 5);
+  write_provenance(*output_stream);
   write_map_header(*output_stream, file.get_config().canonical);
 
   ThreadPool pool(num_threads);
@@ -793,42 +791,44 @@ MapSC::MapSC(CLI::App& sc)
   sc.validate_optional_arguments();
   params.levels_v = {0.01, 0.001, 0.0001};
 
-  sc.add_option("query-path", query_path, "Query FASTA/FASTQ file <path> (or URL) (gzip compatible)")
+  sc.add_option("query", query_path, "Query FASTA/FASTQ file <path> or URL (gzip compatible)")
     ->required()
     ->check(url_validator | CLI::ExistingFile);
-  sc.add_option("sketch-path", sketch_path, "Reference container <path>")->required()->check(CLI::ExistingFile);
-  sc.add_option("-o,--output-path", output_path, "Write output to a file at <path> [stdout]");
-  sc.add_option("-l", params.tau, "Window and minimum interval length in k-mers; also the background window length")
+  sc.add_option("ref", sketch_path, "Reference container <path>")->required()->check(CLI::ExistingFile);
+  sc.add_option("-l",
+                params.tau,
+                "Window and minimum interval length in k-mers, also used for background windows. "
+                "Rounds up to whole bins and must span at least two bins.")
     ->required()
     ->check(CLI::PositiveNumber);
+  sc.add_option("-b,--bin-shift", params.bin_shift, "Bin width as a power of two in k-mers (0 = one k-mer per bin) [1]");
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
-  sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging adjacent intervals [33.00051]")
-    ->check(CLI::NonNegativeNumber);
   // The Number checks on --levels and --thresholds end each list at the first non-number, so the
   // positionals after it are not swallowed; the ranges are validated in validate_configuration.
   auto* levels_opt =
     sc.add_option("--levels",
                   params.levels_v,
-                  "One to three tail probabilities pi; each places a lower threshold at the pi quantile and "
+                  "One to three tail probabilities pi. Each places a lower threshold at the pi quantile and "
                   "an upper one at the 1-pi quantile of the sampled hurdle null [0.01 0.001 0.0001]")
       ->expected(1, max_levels)
       ->check(CLI::Number);
   sc.add_option("--thresholds",
                 params.thresholds_v,
-                "Distance thresholds in (0, 0.5) used as-is, one lane each; skips the background "
-                "threshold detection --levels performs. Mutually exclusive with --levels")
+                "Up to eight distinct distance thresholds in (1e-7, 0.4999999) used as-is, one lane each. "
+                "Skips the background threshold detection --levels performs. Mutually exclusive with --levels")
     ->expected(1, max_thresholds)
     ->check(CLI::Number)
     ->excludes(levels_opt);
-  sc.add_option("--sample-size", params.sample_size, "Background windows sampled per reference; at least 100 [1000]")
+  sc.add_option("--sample-size", params.sample_size, "Background windows sampled per reference (at least 100) [1000]")
     ->check(CLI::NonNegativeNumber);
-  sc.add_option("-b,--bin-shift", params.bin_shift, "Bin width as a power of two (0 = one k-mer per bin)");
+  sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")
+    ->check(CLI::NonNegativeNumber);
   sc.add_flag("--independent-levels",
               params.independent_levels,
-              "Let every level enumerate its own intervals; off, levels claim in order of extremity and "
-              "later levels fill only the gaps [off]");
+              "Let every level enumerate its own intervals. By default, levels claim in order of extremity on each side "
+              "and later levels fill only the gaps [off]");
+  sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();
-    open_output(output_file, output_path, output_stream);
   });
 }

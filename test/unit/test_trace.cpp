@@ -443,6 +443,8 @@ TEST_CASE("bad options fail" * doctest::skip(!trace_cli_available()))
   CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0 --seq trace_q")).empty());
   CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.5 --seq trace_q")).empty());
   CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.1 0.1 --seq trace_q")).empty());
+  const std::string close = gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.1234561 0.1234562 --region 1 100 --seq trace_q"));
+  CHECK(close.find("C_0.1234561\tC_0.1234562") != std::string::npos);
   CHECK(gdiff_stdout(trace_args(fx, "-l 400 --thresholds 0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09 --seq trace_q")).empty());
   CHECK(gdiff_stdout(trace_args(fx, ok + " -b 17")).empty());
   CHECK(gdiff_stdout(trace_args(fx, ok + " --hdist-th 8")).empty());

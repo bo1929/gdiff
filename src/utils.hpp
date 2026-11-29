@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-inline constexpr const char* gdiff_version = "v0.6.0-rc";
+inline constexpr const char* gdiff_version = "v0.7.0";
 
 inline str invocation;
 
@@ -80,10 +80,9 @@ inline bool parse_input_entry(const str& line, str& name, std::filesystem::path&
   return true;
 }
 
-// Open `path` for output and point `stream` at it; empty leaves stdout.
 inline void open_output(std::ofstream& file, const std::filesystem::path& path, std::ostream*& stream)
 {
-  if (path.empty()) return;
+  if (path.empty() || path == "-") return;
   file.open(path);
   check_fstream(file, "Cannot open output file", path.string());
   stream = &file;
