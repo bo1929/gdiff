@@ -71,6 +71,37 @@ TEST_CASE("preparing an empty histogram yields no merged intervals") {
   CHECK(iv.a >= nbins);
 }
 
+TEST_CASE("reset starts a fresh scan in reused buffers") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
+  IntExt<double> ext(llhf, 30);
+  for (uint64_t i = 0; i < 20; ++i) ext.aggregate_mer(0, i);
+  ext.skip_mer(6);
+  ext.prepare(0.15);
+  ext.extract_intervals(1, {0, 30});
+  REQUIRE_FALSE(ext.get_intervals_v().empty());
+
+  CHECK_FALSE(ext.try_reset(31));
+  REQUIRE(ext.try_reset(8));
+  CHECK(ext.get_nbins() == 8);
+  CHECK(ext.get_intervals_v().empty());
+  CHECK_FALSE(ext.is_skip(6));
+
+  IntExt<double> fresh(llhf, 8);
+  for (auto* scan : {&ext, &fresh}) {
+    scan->aggregate_mer(2, 1);
+    scan->aggregate_mer(5, 2);
+    scan->prepare(0.05);
+    scan->extract_intervals(1, {0, 8});
+  }
+  const auto counts = ext.counts({0, 8});
+  CHECK(counts.hist == fresh.counts({0, 8}).hist);
+  CHECK(counts.u == 1);
+  CHECK(counts.v == 1);
+  CHECK(ext.get_fdps_v() == fresh.get_fdps_v());
+  CHECK(ext.get_sdps_v() == fresh.get_sdps_v());
+  CHECK(intervals_equal(ext.get_intervals_v(), fresh.get_intervals_v()));
+}
+
 } // TEST_SUITE
 
 

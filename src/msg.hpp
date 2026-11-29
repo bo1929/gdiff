@@ -78,10 +78,7 @@ struct fatal_error : std::runtime_error
   std::exit(code);
 }
 
-[[noreturn]] inline void error_exit(const std::string& msg)
-{
-  throw fatal_error(msg);
-}
+[[noreturn]] inline void error_exit(const std::string& msg) { throw fatal_error(msg); }
 
 template<typename... Args>
 inline void warn_msg(Args&&... args)

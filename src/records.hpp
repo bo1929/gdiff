@@ -18,9 +18,9 @@ struct record_t
   interval_t seq_iv; // 1-based inclusive coordinates on query
   size_t th_ix;      // Index of the threshold lane that claimed the interval
   bool is_rc;
-  char strand;       // Strand symbol relative to the closer strand of the query
-  double d;          // Interval MLE, NaN without hits
-  double d_seq;      // Whole-query MLE on this strand
+  char strand;                // Strand symbol relative to the closer strand of the query
+  double d;                   // Interval MLE, NaN without hits
+  double d_seq;               // Whole-query MLE on this strand
   double p_interval = nanx(); // chi-square p-value of the interval vs the sampled null center
   double q_interval = nanx(); // BH-adjusted p_interval, per strand
   double p_gamma = nanx();    // two-sided p-value from the fitted hurdle gamma

@@ -40,14 +40,13 @@ namespace {
 
   struct sliding_counts_t
   {
-    vec<uint64_t> hist_v;
+    arr<uint64_t, hdist_bound + 1> hist_v{};
     uint64_t u = 0;
     uint64_t t = 0;
     uint32_t hdist_th = 0;
 
     explicit sliding_counts_t(uint32_t hdist_th)
-      : hist_v(hdist_bound + 1, 0)
-      , hdist_th(hdist_th)
+      : hdist_th(hdist_th)
     {
     }
 
@@ -80,7 +79,22 @@ namespace {
       }
     }
 
-    double mle(const LLH<double>& llhf) const { return t == 0 ? nanx() : llhf.mle(hist_v.data(), u); }
+    double mle(const LLH<double>& llhf)
+    {
+      if (t == 0) return nanx();
+      // Windows with equal hit and miss counts have the same likelihood.
+      if (u != prev_u || hist_v != prev_hist) {
+        prev_u = u;
+        prev_hist = hist_v;
+        prev_d = llhf.mle(hist_v.data(), u);
+      }
+      return prev_d;
+    }
+
+  private:
+    arr<uint64_t, hdist_bound + 1> prev_hist{};
+    uint64_t prev_u = 0;
+    double prev_d = nanx();
   };
 
   // Everything one reference sketch needs to roll a batch of query sequences.
@@ -196,13 +210,26 @@ namespace {
         blocks_v.push_back({b, w, std::min(w + nwins_per_block, nwins_v[b])});
     }
 
+    auto format_block = [&](const block_t& x, std::ostream& out) {
+      set_precision(out, std::numeric_limits<double>::max_digits10);
+      roll_block<Canonical>(ctx, batch_v[x.bix], x.w0, x.w1, out);
+    };
+
+    if (pool.size() == 1) {
+      // A single worker can write each formatted block immediately in order.
+      for (const auto& x : blocks_v) {
+        strstream ss;
+        format_block(x, ss);
+        os << ss.str();
+      }
+      return;
+    }
+
     // One buffer per block keeps output in sequence and coordinate order.
     vec<str> chunks_v(blocks_v.size());
     pool.parallel_for(blocks_v.size(), 1, [&](uint64_t bi) {
-      const block_t& blk = blocks_v[bi];
       strstream ss;
-      set_precision(ss, std::numeric_limits<double>::max_digits10);
-      roll_block<Canonical>(ctx, batch_v[blk.bix], blk.w0, blk.w1, ss);
+      format_block(blocks_v[bi], ss);
       chunks_v[bi] = ss.str();
     });
     for (const str& chunk : chunks_v)

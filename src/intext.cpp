@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <simde/x86/avx512.h>
@@ -36,6 +37,13 @@ Histogram::Histogram(uint64_t nbins, uint32_t hdist_th)
   , u_v(nbins + 1, 0)
 {
   assert(hdist_th <= hdist_bound);
+}
+
+void Histogram::reset(uint64_t n)
+{
+  nbins = n;
+  hist_v.assign((nbins + 1) * width, 0);
+  u_v.assign(nbins + 1, 0);
 }
 
 void Histogram::add(uint32_t hdist, uint64_t i)
@@ -74,6 +82,7 @@ template<typename T>
 IntExt<T>::IntExt(const LLH<T>& llhf, uint64_t nbins, size_t nact)
   : llhf(llhf)
   , nbins(nbins)
+  , cbins(nbins)
   , nact(nact)
   , hist(nbins, llhf.hdist_th)
   , fdps_v(nbins + 1)
@@ -83,9 +92,25 @@ IntExt<T>::IntExt(const LLH<T>& llhf, uint64_t nbins, size_t nact)
 }
 
 template<typename T>
+bool IntExt<T>::try_reset(uint64_t n)
+{
+  if (n > cbins) return false;
+  nbins = n;
+  hist.reset(nbins);
+  fdps_v.clear();
+  sdps_v.clear();
+  fdps_v.resize(nbins + 1);
+  sdps_v.resize(nbins + 1);
+  intervals_v.clear();
+  skip_v.clear();
+  if (!fdpmax_v.empty()) fdpmax_v.front() = T{};
+  return true;
+}
+
+template<typename T>
 void IntExt<T>::aggregate_mer(uint32_t hdist, uint64_t i)
 {
-  assert(fdpmax_v.empty());
+  assert(!has_extrema());
   hist.add(hdist, i);
   const bool hit = hdist <= llhf.hdist_th;
   add_to(fdps_v[i + 1], hit ? llhf.get_fdc(hdist) : llhf.get_fdc());
@@ -103,7 +128,7 @@ void IntExt<T>::skip_mer(uint64_t i)
 template<typename T>
 double IntExt<T>::prepare(std::optional<double> d_seq)
 {
-  assert(fdpmax_v.empty());
+  assert(!has_extrema());
   hist.prefix_sum();
   if (!d_seq) {
     const auto t = hist.counts({0, nbins});
@@ -172,17 +197,28 @@ void IntExt<T>::orient_lanes(double d_seq)
 }
 
 template<typename T>
+bool IntExt<T>::has_extrema() const
+{
+  // The prefix scan sets its first maximum to negative infinity.
+  return !fdpmax_v.empty() && lane_at(fdpmax_v.front(), 0) == ninf();
+}
+
+template<typename T>
 void IntExt<T>::compute_extrema()
 {
-  fdpmax_v.resize(nbins + 1);
-  fdsmin_v.resize(nbins + 1);
+  if (fdpmax_v.empty()) {
+    fdpmax_v.resize(cbins + 1);
+    fdsmin_v.resize(cbins + 1);
+  }
 
   if constexpr (std::is_same_v<T, double>) {
     fdpmax_v[0] = ninf();
     std::inclusive_scan(
       fdps_v.begin() + 1, fdps_v.end(), fdpmax_v.begin() + 1, [](double a, double b) { return std::max(a, b); });
-    std::inclusive_scan(
-      fdps_v.rbegin(), fdps_v.rend() - 1, fdsmin_v.rbegin(), [](double a, double b) { return std::min(a, b); });
+    std::inclusive_scan(fdps_v.rbegin(),
+                        fdps_v.rend() - 1,
+                        std::make_reverse_iterator(fdsmin_v.begin() + nbins + 1),
+                        [](double a, double b) { return std::min(a, b); });
   } else {
     simde__m512d prefix_max = simde_mm512_set1_pd(ninf());
     simde__m512d suffix_min = simde_mm512_set1_pd(pinf());
@@ -200,7 +236,7 @@ void IntExt<T>::compute_extrema()
 template<typename T>
 void IntExt<T>::extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix)
 {
-  assert(!fdpmax_v.empty());
+  assert(has_extrema());
   assert(bins.a <= bins.b && bins.b <= nbins);
   if (bins.a == bins.b) return;
   if (skip_v.empty()) {
@@ -213,8 +249,7 @@ void IntExt<T>::extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix)
   auto a = first + bins.a;
   while (a != last) {
     const auto b = std::find(a, last, true);
-    if (a != b)
-      extract_maximal(tau_eff, {static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first)}, ix);
+    if (a != b) extract_maximal(tau_eff, {static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first)}, ix);
     a = std::find(b, last, false);
   }
 }

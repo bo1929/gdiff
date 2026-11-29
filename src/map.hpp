@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 
 inline bool validate_binning(uint64_t bin_shift, uint64_t tau)
 {
@@ -200,7 +201,7 @@ private:
 
   void build_null(ThreadPool& pool, const vec<double>& spurious_f_v);
   bool place_thresholds(std::ostream& sout, const str& rname);
-  void scan_sequence(const llh_t& llhf, size_t bix);
+  void scan_sequence(const llh_t& llhf, size_t bix, std::optional<ext_t>& forward, std::optional<ext_t>& rc);
   void select_intervals(ext_t& ext, uint64_t min_bins);
   void claim_intervals(ext_t& ext, uint64_t min_bins, bool high);
   void score_intervals(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t enmers, bool is_rc, double d_seq, double d_diff);

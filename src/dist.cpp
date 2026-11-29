@@ -62,11 +62,8 @@ namespace {
   };
 
   // The pool is grouped by bucket, so each bucket is resolved once per sample.
-  void accumulate_pool(const Buckets& buckets,
-                       const hash_pool_t& pool,
-                       uint32_t hdist_th,
-                       size_t nwins,
-                       evidence_t& out) noexcept
+  void
+  accumulate_pool(const Buckets& buckets, const hash_pool_t& pool, uint32_t hdist_th, size_t nwins, evidence_t& out) noexcept
   {
     const uint64_t* hashes = pool.hashes_ptr();
     const uint16_t* win_ix = pool.win_ix_ptr();
@@ -547,7 +544,7 @@ void DistSC::dist()
 
 DistSC::DistSC(CLI::App& sc)
 {
-  sc.description("Pairwise distance between two sets AxB or within AxA (when B is not given).");
+  sc.description("Compare sketches between sets A and B, or within set A when B is omitted");
   sc.add_option("sketch-a", container_a_path, "Sketch container for set A (omit when using --list-a)")
     ->check(CLI::ExistingFile);
   sc.add_option("sketch-b", container_b_path, "Sketch container for set B (omit when using --list-b)")

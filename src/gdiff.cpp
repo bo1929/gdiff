@@ -7,6 +7,7 @@
 #include "random.hpp"
 #include "roll.hpp"
 #include "sketch.hpp"
+#include "trace.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -23,7 +24,7 @@ static int run(int argc, char** argv)
 
   app.add_flag("--verbose,!--no-verbose", verbose, "Report progress even when stderr is not a terminal and details");
   app.require_subcommand(1);
-  app.add_option("--seed", seed, "Random seed for the LSH and other parts that require randomness [0]");
+  app.add_option("--seed", seed, "Random seed for the LSH and other parts with randomness [0]");
   app.callback([&]() { init_thread_rng(0); });
   app.add_option("-t,--num-threads", num_threads, "Worker threads per subcommand [1]");
 
@@ -32,7 +33,10 @@ static int run(int argc, char** argv)
   auto& sc_dist = *app.add_subcommand("dist", "Summarize MLE distances between sketches");
   auto& sc_merge = *app.add_subcommand("merge", "Merge containers into one");
   auto& sc_info = *app.add_subcommand("info", "Show metadata for all sketches in a container");
-  auto& sc_roll = *app.add_subcommand("roll", "Roll a window over query sequences and report per-window MLE distances");
+  auto& sc_roll = *app.add_subcommand("roll", "Roll a window over queries and report per-window MLE distances");
+  // A debugging aid for plots (see test/trace/), not part of the documented interface: hidden from --help.
+  auto& sc_trace = *app.add_subcommand("trace", "Print per-bin scan statistics of a query against one reference");
+  sc_trace.group("");
 
   SketchSC gdiff_sketch(sc_sketch);
   MapSC gdiff_map(sc_map);
@@ -40,6 +44,7 @@ static int run(int argc, char** argv)
   MergeSC gdiff_merge(sc_merge);
   InfoSC gdiff_info(sc_info);
   RollSC gdiff_roll(sc_roll);
+  TraceSC gdiff_trace(sc_trace);
 
   CLI11_PARSE(app, argc, argv);
   invocation.clear();
@@ -73,6 +78,7 @@ static int run(int argc, char** argv)
   if (sc_dist.parsed()) get_running_time([&]() { gdiff_dist.dist(); });
   if (sc_info.parsed()) gdiff_info.info();
   if (sc_roll.parsed()) get_running_time([&]() { gdiff_roll.roll(); });
+  if (sc_trace.parsed()) get_running_time([&]() { gdiff_trace.trace(); });
 
   return 0;
 }

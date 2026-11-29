@@ -147,10 +147,7 @@ namespace {
   }
 } // namespace
 
-level_result_t level_thresholds(const vec<double>& sample_v,
-                               const vec<double>& levels_v,
-                               size_t min_samples,
-                               double d_floor)
+level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& levels_v, size_t min_samples, double d_floor)
 {
   level_result_t result;
   if (levels_v.empty() || sample_v.size() < min_samples) {
@@ -163,13 +160,13 @@ level_result_t level_thresholds(const vec<double>& sample_v,
     const size_t n_above =
       sample_v.size() - static_cast<size_t>(std::llround(fit.p0 * static_cast<double>(sample_v.size())));
     result.skip = n_above < min_samples ? concat_msg("background fit rejected: ",
-                                                  n_above,
-                                                  " windows above the floor, at least ",
-                                                  min_samples,
-                                                  " needed (p0=",
-                                                  fit.p0,
-                                                  ")")
-                                     : str("background fit rejected: degenerate distribution above the floor");
+                                                     n_above,
+                                                     " windows above the floor, at least ",
+                                                     min_samples,
+                                                     " needed (p0=",
+                                                     fit.p0,
+                                                     ")")
+                                        : str("background fit rejected: degenerate distribution above the floor");
     return result;
   }
   vec<double> levels = levels_v;
@@ -206,8 +203,9 @@ level_result_t level_thresholds(const vec<double>& sample_v,
     }
   }
 
-  std::sort(thresholds_v.begin(), thresholds_v.end(),
-            [](const threshold_t& a, const threshold_t& b) { return a.distance < b.distance; });
+  std::sort(thresholds_v.begin(), thresholds_v.end(), [](const threshold_t& a, const threshold_t& b) {
+    return a.distance < b.distance;
+  });
   const auto same_distance = [](const threshold_t& a, const threshold_t& b) { return a.distance == b.distance; };
   thresholds_v.erase(std::unique(thresholds_v.begin(), thresholds_v.end(), same_distance), thresholds_v.end());
   if (thresholds_v.empty()) result.skip = "no threshold lies inside the estimable range";
@@ -312,8 +310,11 @@ void IntMap::map_sequences(std::ostream& sout, const str& rname, ThreadPool& poo
   const auto dist_th = make_dist_th(bg.thresholds_v);
   const llh_t llhf(k, sketch.get_h(), sketch.get_rho(), opts.hdist_th, dist_th, true, std::move(spurious_f_v));
 
-  for (size_t bix = 0; bix < batch_v.size(); ++bix)
-    scan_sequence(llhf, bix);
+  {
+    std::optional<ext_t> forward, rc;
+    for (size_t bix = 0; bix < batch_v.size(); ++bix)
+      scan_sequence(llhf, bix, forward, rc);
+  }
 
   benjamini_hochberg_intervals(records_v);
 
@@ -361,7 +362,7 @@ bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
   return true;
 }
 
-void IntMap::scan_sequence(const llh_t& llhf, size_t bix)
+void IntMap::scan_sequence(const llh_t& llhf, size_t bix, std::optional<ext_t>& forward, std::optional<ext_t>& rc)
 {
   const auto& query = batch_v[bix];
   const uint64_t len = query.seq.size();
@@ -373,8 +374,8 @@ void IntMap::scan_sequence(const llh_t& llhf, size_t bix)
   const uint64_t enmers = len - k + 1;
   const uint64_t nbins = ceil_bins(enmers, opts.bin_shift);
   if (nbins < 2) {
-    warn_msg("query ", query.qid, ": skipped, fewer than two bins (len=", len,
-             ", bin size=", uint64_t(1) << opts.bin_shift, ")");
+    warn_msg(
+      "query ", query.qid, ": skipped, fewer than two bins (len=", len, ", bin size=", uint64_t(1) << opts.bin_shift, ")");
     return;
   }
   const uint64_t tau_bin = ceil_bins(opts.tau, opts.bin_shift);
@@ -384,12 +385,13 @@ void IntMap::scan_sequence(const llh_t& llhf, size_t bix)
 
   const auto ctx = make_scan_ctx(sketch, opts.bin_shift, opts.hdist_th);
   const size_t n_active = bg.thresholds_v.size();
-  ext_t fw(llhf, nbins, n_active);
-  std::optional<ext_t> rc;
+  if (!forward || !forward->try_reset(nbins)) forward.emplace(llhf, nbins, n_active);
+  auto& fw = *forward;
+
   if (sketch_canonical) {
     scan_mers_range<true>(ctx, query.seq.data(), 0, enmers, intext_agg_t{fw, nullptr});
   } else {
-    rc.emplace(llhf, nbins, n_active);
+    if (!rc || !rc->try_reset(nbins)) rc.emplace(llhf, nbins, n_active);
     scan_mers_range<false>(ctx, query.seq.data(), 0, enmers, intext_agg_t{fw, &*rc});
   }
 
@@ -454,8 +456,13 @@ void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
   }
 }
 
-void IntMap::score_intervals(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t enmers,
-                             bool is_rc, double d_seq, double d_diff)
+void IntMap::score_intervals(ext_t& ext,
+                             const llh_t& llhf,
+                             size_t bix,
+                             uint64_t enmers,
+                             bool is_rc,
+                             double d_seq,
+                             double d_diff)
 {
   const char strand = report_strand(is_rc, d_diff);
   for (const auto& candidate : candidates_v) {
@@ -470,8 +477,8 @@ void IntMap::score_intervals(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t
     }
 
     const interval_t coords = bins_to_sequence_coordinates(candidate.bins, opts.bin_shift, enmers, k);
-    records_v.push_back({bix, coords, candidate.lane, is_rc, strand, d, d_seq,
-                         p_interval, nanx(), gamma_pvalue(d, bg.gamma_fit)});
+    records_v.push_back(
+      {bix, coords, candidate.lane, is_rc, strand, d, d_seq, p_interval, nanx(), gamma_pvalue(d, bg.gamma_fit)});
   }
 }
 
@@ -504,8 +511,12 @@ void IntMap::warn_unresolvable_lanes(const str& rname) const
     if (std::isfinite(bg.d_floor) && !(t > bg.d_floor * (1.0 + 1e-12)))
       warn_msg(rname, ": threshold=", t, " is at or below the estimable floor (", bg.d_floor, "); expect no calls");
     else if (std::isfinite(bg.d_ceiling) && t > bg.d_ceiling)
-      warn_msg(
-        rname, ": threshold=", t, " is above the window ceiling (", bg.d_ceiling, "); only intervals longer than -l can reach it");
+      warn_msg(rname,
+               ": threshold=",
+               t,
+               " is above the window ceiling (",
+               bg.d_ceiling,
+               "); only intervals longer than -l can reach it");
   }
 }
 
@@ -728,13 +739,15 @@ bool MapSC::validate_configuration()
     }
   }
 
-  require(params.sample_size >= min_sample_size, "--sample-size must be at least ", min_sample_size, "; got ", params.sample_size);
+  require(
+    params.sample_size >= min_sample_size, "--sample-size must be at least ", min_sample_size, "; got ", params.sample_size);
   require(params.hdist_th <= hdist_bound, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th);
   is_valid &= validate_binning(params.bin_shift, params.tau);
   const uint64_t bin_size = (params.bin_shift <= 16) ? (uint64_t(1) << params.bin_shift) : 0;
   const uint64_t tau_bin = (bin_size > 0) ? ceil_bins(params.tau, params.bin_shift) : 0;
   if (bin_size > 1 && tau_bin * bin_size != params.tau)
-    warn_msg("-l ", params.tau, " is rounded up to ", tau_bin * bin_size, " k-mers: intervals span whole bins of ", bin_size);
+    warn_msg(
+      "-l ", params.tau, " is rounded up to ", tau_bin * bin_size, " k-mers: intervals span whole bins of ", bin_size);
   require(tau_bin >= 2, "-l must span at least two bins of ", bin_size, " k-mers; got ", params.tau);
   return is_valid;
 }
@@ -755,7 +768,8 @@ void MapSC::map()
   write_map_header(*output_stream, file.get_config().canonical);
 
   ThreadPool pool(num_threads);
-  info_msg("Mapping ", batch_v.size(), " query sequence(s) against ", nsketches, " sketch(es) with ", pool.size(), " thread(s)");
+  info_msg(
+    "Mapping ", batch_v.size(), " query sequence(s) against ", nsketches, " sketch(es) with ", pool.size(), " thread(s)");
   init_thread_rng(1);
 
   uint64_t nunmapped = 0;

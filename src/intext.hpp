@@ -16,6 +16,7 @@ class Histogram
 public:
   Histogram(uint64_t nbins, uint32_t hdist_th);
 
+  void reset(uint64_t nbins);
   void add(uint32_t hdist, uint64_t i);
   void prefix_sum();
   [[nodiscard]] counts_t counts(interval_t bins) const;
@@ -35,6 +36,8 @@ class IntExt
 public:
   IntExt(const LLH<T>& llhf, uint64_t nbins, size_t nact = WIDTH);
 
+  // Reuse the scan storage if it can hold the new number of bins.
+  bool try_reset(uint64_t nbins);
   void aggregate_mer(uint32_t hdist, uint64_t i);
   void skip_mer(uint64_t i);
   double prepare(std::optional<double> d_seq = std::nullopt);
@@ -54,17 +57,19 @@ public:
 private:
   void prefix_derivatives();
   void orient_lanes(double d_seq);
+  bool has_extrema() const;
   void compute_extrema();
   void extract_maximal(uint64_t tau_eff, interval_t bins, size_t ix);
 
   const LLH<T>& llhf;
-  const uint64_t nbins;
+  uint64_t nbins;
+  const uint64_t cbins;
   const size_t nact;
   Histogram hist;
-  vec<T> fdps_v;             // first derivative prefix sum, C[0] = 0
-  vec<T> sdps_v;             // second derivative prefix sum, S[0] = 0
-  vec<T> fdpmax_v;           // prefix maxima of C
-  vec<T> fdsmin_v;           // suffix minima of C
+  vec<T> fdps_v;   // first derivative prefix sum, C[0] = 0
+  vec<T> sdps_v;   // second derivative prefix sum, S[0] = 0
+  vec<T> fdpmax_v; // prefix maxima of C
+  vec<T> fdsmin_v; // suffix minima of C
   vec<size_t> thrank_v;      // lanes in extraction order
   arr<bool, WIDTH> side_v{}; // T : high side, F : low side (or invalid?)
   vec<interval_t> intervals_v;
