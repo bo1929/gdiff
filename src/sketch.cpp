@@ -309,7 +309,6 @@ void read_path_list(const std::filesystem::path& list_path, vec<str>& paths_v, v
     str name;
     std::filesystem::path entry;
     if (!parse_input_entry(line, name, entry)) continue;
-    if (entry.is_relative() && !match_url(entry.string())) entry = list_path.parent_path() / entry;
     paths_v.push_back(entry.string());
     names_v.push_back(std::move(name));
   }

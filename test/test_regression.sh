@@ -495,11 +495,11 @@ echo "PASS: N-run splitting"
 
 # -- Phase 11: CLI inputs and output paths --------------------------------------
 echo "=== Phase 11: CLI inputs and output paths ==="
-mkdir "$WORK/cli"
+mkdir -p "$WORK/cli/lists"
 printf '>sample\nACGTTACGAGTCAGCATGTCAGATGCATGGCTACGTACGAGTAACGGT\n' > "$WORK/cli/query.fa"
-printf 'listed\tquery.fa\n' > "$WORK/cli/inputs.txt"
-"$GDIFF" sketch --input-list "$WORK/cli/inputs.txt" "$WORK/cli/query.fa" -l 0 \
-  --output "$WORK/cli/combined.gs" >/dev/null 2>&1
+printf 'listed\tquery.fa\n' > "$WORK/cli/lists/inputs.txt"
+(cd "$WORK/cli" && "$SCRIPT_DIR/$GDIFF" sketch --input-list lists/inputs.txt query.fa -l 0 \
+  --output combined.gs) >/dev/null 2>&1
 (cd "$WORK" && "$SCRIPT_DIR/$GDIFF" info "$WORK/cli/combined.gs" -o -) > "$WORK/cli/info.txt"
 [ ! -e "$WORK/-" ] || fail "-o - created a file"
 grep -qE '^Sketches:[[:space:]]+2$' "$WORK/cli/info.txt" || fail "sketch lost mixed inputs"

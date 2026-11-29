@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 static int run(int argc, char** argv)
 {
@@ -19,7 +20,11 @@ static int run(int argc, char** argv)
   std::cin.tie(nullptr);
 
   CLI::App app{"gdiff"};
-  // app.formatter(std::make_shared<single_line_help>());
+  auto& formatter = *app.get_formatter();
+  formatter.column_width(52);
+  formatter.long_option_alignment_ratio(0.125f);
+  formatter.right_column_width(std::numeric_limits<std::size_t>::max());
+  formatter.description_paragraph_width(std::numeric_limits<std::size_t>::max());
   app.set_help_flag("--help", "Print this help message and exit");
   app.set_version_flag("--version", gdiff_version, "Print the gdiff version and exit");
   app.footer(str("gdiff ") + gdiff_version);

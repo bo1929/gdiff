@@ -22,7 +22,7 @@ namespace {
     os << "  Date:             " << ts_str << "\n";
     os << "  Genome length:    " << sk.get_ntotal_bp() << "\n";
     os << "  # of valid bases:      " << sk.get_nvalid_bp() << "\n";
-    os << "  # of valid k-mers:           " << sk.get_nkmers() << "\n";
+    os << "  # of retained k-mers: " << sk.get_nkmers() << "\n";
     os << "  Cardinality:              " << sk.get_card() << "\n";
     os << "  Rho:              " << sk.get_rho() << "\n";
     if (!sk.get_spurious_v().empty()) {

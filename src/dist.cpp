@@ -535,7 +535,7 @@ void DistSC::dist()
 DistSC::DistSC(CLI::App& sc)
 {
   sc.description("Pairwise distances across (AxB) or within (AxA) sets (without B)");
-  sc.add_option("containers", container_paths_v, "Sketches for A and B (optional), in order")->check(CLI::ExistingFile);
+  sc.add_option("sketch-paths", container_paths_v, "Sketches for A and B (optional), in order")->check(CLI::ExistingFile);
   sc.add_option("--list-a", list_a_path, "Set A as a file with a list sketches")->check(CLI::ExistingFile);
   sc.add_option("--list-b", list_b_path, "Set B as a file with a list sketches")->check(CLI::ExistingFile);
   sc.add_option("--hdist-th", params.hdist_th, "Max. Hamming distance for k-mer search [3 (<20Mbp) or 2 (>20Mb)]");

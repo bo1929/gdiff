@@ -791,10 +791,10 @@ MapSC::MapSC(CLI::App& sc)
   sc.validate_optional_arguments();
   params.levels_v = {0.01, 0.001, 0.0001};
 
-  sc.add_option("query", query_path, "Query FASTA/FASTQ file <path> or URL (gzip compatible)")
+  sc.add_option("query-path", query_path, "Query FASTA/FASTQ file <path> or URL (gzip compatible)")
     ->required()
     ->check(url_validator | CLI::ExistingFile);
-  sc.add_option("ref", sketch_path, "Reference container <path>")->required()->check(CLI::ExistingFile);
+  sc.add_option("sketch-path", sketch_path, "Reference sketch <path>")->required()->check(CLI::ExistingFile);
   sc.add_option("-l",
                 params.tau,
                 "Window and minimum interval length in k-mers, also used for background windows. "

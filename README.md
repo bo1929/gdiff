@@ -49,7 +49,7 @@ gdiff -t 8 sketch ref_A.fasta ref_B.fasta ref_C.fasta -o combined.gds
 ```
 
 FASTA and FASTQ files can be gzip-compressed. Use `--input-list FILE` for paths or
-`name<TAB>path` entries. Relative entries resolve from the list's directory.
+`name<TAB>path` entries. Relative paths resolve from the working directory.
 
 ### Pairwise & genome-wide distance comparison
 
