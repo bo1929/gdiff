@@ -5,7 +5,7 @@
 #include <array>
 #include <limits>
 
-extern const std::array<uint8_t, 128> SEQ_NT4_TABLE;
+extern const std::array<uint8_t, 256> SEQ_NT4_TABLE;
 extern const std::array<uint64_t, 4> NT4_LR_TABLE;
 extern const std::array<uint64_t, 4> NT4_BP_TABLE;
 
