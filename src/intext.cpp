@@ -241,16 +241,20 @@ void IntExt<T>::merge_intervals(double chisq, size_t ix)
   size_t kept = 0;
   for (size_t i = 1; i < intervals_v.size(); ++i) {
     const interval_t next = intervals_v[i];
-    const double fdiff = fdps_v[next.b] - fdps_v[current.a];
-    const double sdiff = second_derivative_at(current.a, ix) - second_derivative_at(next.b, ix);
-    constexpr double pseudo = 1e-7;
-    const double s = ((fdiff * fdiff) + pseudo) / (sdiff + pseudo);
-    if (s < chisq && next.a < current.b) {
-      current.b = next.b;
-    } else {
-      intervals_v[kept++] = current;
-      current = next;
+    if (next.a < current.b) {
+      const double sdiff = second_derivative_at(current.a, ix) - second_derivative_at(next.b, ix);
+      if (sdiff > 0.0) {
+        const double fdiff = fdps_v[next.b] - fdps_v[current.a];
+        constexpr double pseudo = 1e-7;
+        const double s = ((fdiff * fdiff) + pseudo) / (sdiff + pseudo);
+        if (s < chisq) {
+          current.b = next.b;
+          continue;
+        }
+      }
     }
+    intervals_v[kept++] = current;
+    current = next;
   }
   intervals_v[kept++] = current;
   intervals_v.resize(kept);
