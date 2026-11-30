@@ -508,7 +508,7 @@ TEST_CASE("cmlane_t: per-lane flip depends on threshold vs d_seq") {
     IntExt<cmlane_t> ext(llhf, nbins);
     inject_udu(ext);
     ext.prepare(d_seq);
-    ext.extract_intervals(1, {1, nbins}, ix);
+    ext.extract_intervals(1, {0, nbins}, ix);
     ext.merge_intervals(33.0, ix);
     return ext.get_intervals_v();
   };
@@ -542,28 +542,62 @@ TEST_CASE("MH step equals sigma in sample_metropolis_hastings") {
 }
 
 TEST_CASE("multi-gap extraction finds intervals in separated regions") {
-  const LLH<double> llhf(27, 11, 0.5, 4, 0.1);
-  const uint64_t nbins = 25;
-  IntExt<double> ext(llhf, nbins);
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.5 / 27.0);
+  const arr<int, 7> steps{4, -1, -1, 5, -1, -1, 5};
+  IntExt<double> ext(llhf, steps.size());
 
-  // Two divergence regions separated by a gap.
-  for (uint64_t i = 2; i <= 5; ++i) {
-    ext.aggregate_mer(0, i); ext.aggregate_mer(0, i);
-  }
-  for (uint64_t i = 16; i <= 19; ++i) {
-    ext.aggregate_mer(0, i); ext.aggregate_mer(0, i);
+  for (uint64_t i = 0; i < steps.size(); ++i) {
+    for (int j = 0; j < std::abs(steps[i]); ++j)
+      ext.aggregate_mer(steps[i] > 0 ? 1 : 0, i);
   }
 
   ext.prepare(nanx());
-  ext.extract_intervals(1, {1, nbins});
-  ext.merge_intervals(33.0);
+  ext.extract_intervals(2, {0, 3});
+  ext.extract_intervals(2, {4, steps.size()});
+  CHECK(intervals_equal(ext.get_intervals_v(), {{1, 3}, {4, 6}}));
+}
 
-  const auto& e_v = ext.get_intervals_v();
-  CHECK(e_v.size() >= 1);
-  for (const auto& iv : e_v) {
-    CHECK(iv.a >= 1);
-    CHECK(iv.a <= iv.b);
-    CHECK(iv.b <= nbins);
+TEST_CASE("gap extraction retains only full-range maximal intervals") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.5 / 27.0);
+  const arr<int, 6> steps{1, 9, -6, 1, -2, 8};
+  for (const bool split : {false, true}) {
+    const uint64_t nbins = split ? 9 : steps.size();
+    IntExt<double> ext(llhf, nbins);
+    for (uint64_t i = 0; i < steps.size(); ++i) {
+      for (int j = 0; j < std::abs(steps[i]); ++j)
+        ext.aggregate_mer(steps[i] > 0 ? 1 : 0, i);
+    }
+    if (split) {
+      ext.skip_mer(6);
+      ext.aggregate_mer(0, 7);
+      ext.aggregate_mer(0, 8);
+    }
+    ext.prepare(nanx());
+
+    for (const uint64_t min_bins : {1u, 2u}) {
+      ext.clear_intervals();
+      ext.extract_intervals(min_bins, {0, nbins});
+      const auto full = ext.get_intervals_v();
+      const interval_t known = split ? interval_t{7, 9} : interval_t{2, 5};
+      REQUIRE(std::any_of(full.begin(), full.end(), [&](const interval_t& iv) {
+        return iv.a == known.a && iv.b == known.b;
+      }));
+
+      for (uint64_t a = 0; a < nbins; ++a) {
+        for (uint64_t b = a + 1; b <= nbins; ++b) {
+          CAPTURE(split);
+          CAPTURE(min_bins);
+          CAPTURE(a);
+          CAPTURE(b);
+          vec<interval_t> expected;
+          for (const auto& iv : full)
+            if (a <= iv.a && iv.b <= b) expected.push_back(iv);
+          ext.clear_intervals();
+          ext.extract_intervals(min_bins, {a, b});
+          CHECK(intervals_equal(ext.get_intervals_v(), expected));
+        }
+      }
+    }
   }
 }
 
@@ -607,7 +641,7 @@ TEST_CASE("skip_mer splits extraction at the flagged bin") {
   IntExt<double> ext_ns(llhf, nbins);
   inject(ext_ns);
   ext_ns.prepare(nanx());
-  ext_ns.extract_intervals(0, {1, nbins});
+  ext_ns.extract_intervals(0, {0, nbins});
   ext_ns.merge_intervals(33.0);
   bool covers_gap = false;
   for (const auto& iv : ext_ns.get_intervals_v())
@@ -620,7 +654,7 @@ TEST_CASE("skip_mer splits extraction at the flagged bin") {
   ext.skip_mer(10);
   CHECK(ext.is_skip(10));
   ext.prepare(nanx());
-  ext.extract_intervals(0, {1, nbins});
+  ext.extract_intervals(0, {0, nbins});
   ext.merge_intervals(33.0);
   const auto& iv_v = ext.get_intervals_v();
   CHECK(iv_v.size() >= 2);

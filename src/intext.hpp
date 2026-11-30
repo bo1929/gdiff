@@ -76,7 +76,7 @@ private:
   }
   void orient_lanes(double d_seq);
   void select_lane(size_t ix);
-  void extract_maximal(uint64_t tau_eff, interval_t bins);
+  void extract_maximal(uint64_t tau_eff, interval_t bins, interval_t segment);
 
   const LLH<T>& llhf;
   uint64_t nbins;
@@ -94,7 +94,8 @@ private:
   vec<size_t> thrank_v;
   arr<bool, WIDTH> side_v{};
   vec<interval_t> intervals_v;
-  vec<bool> skip_v; // lazily allocated per-bin breaks for ambiguous k-mers
+  vec<bool> skip_v;           // lazily allocated per-bin breaks for ambiguous k-mers
+  vec<interval_t> segments_v; // ranges between breaks, only used when skip_v is present
 };
 
 #endif

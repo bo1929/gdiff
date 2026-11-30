@@ -84,6 +84,7 @@ bool IntExt<T>::try_reset(uint64_t n)
   hist.reset(nbins);
   intervals_v.clear();
   skip_v.clear();
+  segments_v.clear();
   selected_lane.reset();
   ready = false;
   return true;
@@ -107,6 +108,13 @@ double IntExt<T>::prepare(std::optional<double> d_seq)
     d_seq = llhf.mle(t.hist.data(), t.u);
   }
   orient_lanes(*d_seq);
+  const auto first = skip_v.cbegin();
+  const auto last = skip_v.cend();
+  for (auto a = std::find(first, last, false); a != last;) {
+    const auto b = std::find(a, last, true);
+    segments_v.emplace_back(static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first));
+    a = std::find(b, last, false);
+  }
   selected_lane.reset();
   ready = true;
   return *d_seq;
@@ -173,30 +181,29 @@ template<typename T>
 void IntExt<T>::extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix)
 {
   assert(bins.a <= bins.b && bins.b <= nbins);
-  if (bins.a == bins.b) return;
+  if (bins.a == bins.b || bins.b - bins.a < tau_eff) return;
   select_lane(ix);
   if (skip_v.empty()) {
-    extract_maximal(tau_eff, bins);
+    extract_maximal(tau_eff, bins, {0, nbins});
     return;
   }
 
-  const auto first = skip_v.cbegin();
-  const auto last = first + bins.b;
-  auto a = first + bins.a;
-  while (a != last) {
-    const auto b = std::find(a, last, true);
-    if (a != b) extract_maximal(tau_eff, {static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first)});
-    a = std::find(b, last, false);
+  auto segment =
+    std::partition_point(segments_v.begin(), segments_v.end(), [&](const interval_t& range) { return range.b <= bins.a; });
+  for (; segment != segments_v.end() && segment->a < bins.b; ++segment) {
+    const interval_t overlap{std::max(bins.a, segment->a), std::min(bins.b, segment->b)};
+    if (overlap.b - overlap.a >= tau_eff) extract_maximal(tau_eff, overlap, *segment);
   }
 }
 
 // Find maximal intervals whose oriented derivative prefix sum drops.
 template<typename T>
-void IntExt<T>::extract_maximal(uint64_t tau_eff, interval_t bins)
+void IntExt<T>::extract_maximal(uint64_t tau_eff, interval_t bins, interval_t segment)
 {
   const double* s = fdps_v.get();
-  if (bins.b >= bins.a + tau_eff && s[bins.b] < s[bins.a]) {
-    intervals_v.emplace_back(bins.a, bins.b);
+  // If the full segment qualifies, a bounded search can only keep or discard it.
+  if (s[segment.b] < s[segment.a]) {
+    if (bins.a == segment.a && bins.b == segment.b) intervals_v.push_back(segment);
     return;
   }
 
@@ -206,6 +213,9 @@ void IntExt<T>::extract_maximal(uint64_t tau_eff, interval_t bins)
     const double fdpmax_a = a == 0 ? ninf() : fdpmax_v[a - 1];
     const double fdps_a = s[a];
     if (fdpmax_a >= fdps_a) continue;
+
+    // A full search would pass the gap end for this start and for every later record high.
+    if (bins.b < segment.b && fdsmin_v[bins.b + 1] < fdps_a) break;
 
     while (b_curr < bins.b && fdsmin_v[b_curr + 1] < fdps_a) {
       ++b_curr;
