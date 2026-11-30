@@ -443,31 +443,33 @@ TEST_CASE("trace is hidden from the top-level help" * doctest::skip(!trace_cli_a
   CHECK(help.find("trace") == std::string::npos);
 }
 
-TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" * doctest::skip(!trace_cli_available() || !gnuplot_available() ||
-                                                                                      !fs::exists("test/trace/gtrace.sh")))
+TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" *
+          doctest::skip(!trace_cli_available() || !gnuplot_available()))
 {
   const fixture_t& fx = fixture();
   REQUIRE(fx.ok);
   const std::string quiet = " >/dev/null 2>&1";
-  const auto ok = [&](const std::string& args) { return std::system(("test/trace/gtrace.sh " + args + quiet).c_str()) == 0; };
+  const auto ok = [&](const std::string& args) { return std::system(("test/gtrace.sh " + args + quiet).c_str()) == 0; };
   const auto same = [](const fs::path& a, const fs::path& b) { return test_util::read_file(a) == test_util::read_file(b); };
 
   const fs::path tsv = test_util::path("gtrace_in.tsv");
   REQUIRE(run_gdiff(trace_args(fx, "-l 400 -b 4 --thresholds 0.02 0.2"), tsv));
   const table_t full = parse_table(test_util::read_file(tsv));
 
-  // From a file or stdin; PNG is 2800 pixels wide, PDF and SVG are vector.
   const fs::path png = test_util::path("gtrace_a.png");
   const fs::path svg = test_util::path("gtrace_b.svg");
   const fs::path pdf = test_util::path("gtrace_c.pdf");
+  const fs::path quoted_svg = test_util::path("gtrace \"quoted\\name.svg");
   REQUIRE(ok(tsv.string() + " -o " + png.string()));
   REQUIRE(ok("-o " + svg.string() + " < " + tsv.string()));
   REQUIRE(ok(tsv.string() + " -o " + pdf.string()));
+  REQUIRE(ok(tsv.string() + " -o '" + quoted_svg.string() + "'"));
   std::ifstream png_in(png, std::ios::binary);
   unsigned char hdr[24] = {};
   png_in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
   CHECK(((hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19]) == 2800);
   CHECK(fs::file_size(svg) > 1000);
+  CHECK(same(svg, quoted_svg));
   CHECK(test_util::read_file(pdf).substr(0, 4) == "%PDF");
 
   // Each filter gives the plot of a table already reduced to those rows (the first reference and
@@ -538,7 +540,6 @@ TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" * doct
   REQUIRE(ok(sa_tsv.string() + " --seq trace_q -o " + sa_sel.string()));
   CHECK(same(sa_pre, sa_sel));
 
-  // The `# thresholds` line labels the lanes, in the order it lists them.
   table_t relabeled = full;
   relabeled.comment = "# thresholds\t0.2\t0.02";
   const fs::path relabeled_tsv = test_util::path("gtrace_relabeled.tsv");
@@ -547,9 +548,7 @@ TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" * doct
   REQUIRE(ok(relabeled_tsv.string() + " -o " + relabeled_png.string()));
   CHECK_FALSE(same(png, relabeled_png));
 
-  // A missing or mismatched thresholds line, unknown names, an empty region, bad coordinates, options
-  // and files are refused.
-  for (const char* comment : {"", "# thresholds\t0.02", "# thresholds\t0.02\t0.2\t0.3"}) {
+  for (const char* comment : {"", "# thresholds\t0.02", "# thresholds\t0.02\t0.2\t0.3", "# thresholds\t0.02\tinvalid"}) {
     table_t bad = full;
     bad.comment = comment;
     const fs::path bad_tsv = test_util::path("gtrace_bad.tsv");
@@ -561,6 +560,9 @@ TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" * doct
   CHECK_FALSE(ok(in + " --ref nope"));
   CHECK_FALSE(ok(in + " --seq trace_q --region 900kb 950kb"));
   CHECK_FALSE(ok(in + " --region x 5kb"));
+  CHECK_FALSE(ok(in + " --region 1.2.3kb 5kb"));
+  CHECK_FALSE(ok(in + " --region 52000 50000"));
+  CHECK_FALSE(ok(in + " --region 0 0"));
   CHECK_FALSE(ok(in + " --region 5kb"));
   CHECK_FALSE(ok(in + " --bogus"));
   CHECK_FALSE(ok(tsv.string() + " -o " + test_util::path("gtrace_bad.jpg").string()));

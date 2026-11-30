@@ -2,10 +2,8 @@
 
 #include <algorithm>
 #include <cassert>
-#include <iterator>
 #include <limits>
 #include <numeric>
-#include <simde/x86/avx512.h>
 
 namespace {
   template<typename T>
@@ -15,18 +13,6 @@ namespace {
       return value;
     else
       return value[ix];
-  }
-
-  template<typename T>
-  void add_to(T& dest, const T& source)
-  {
-    if constexpr (std::is_same_v<T, double>) {
-      dest += source;
-    } else {
-      const simde__m512d a = simde_mm512_loadu_pd(dest.data());
-      const simde__m512d b = simde_mm512_loadu_pd(source.data());
-      simde_mm512_storeu_pd(dest.data(), simde_mm512_add_pd(a, b));
-    }
   }
 }
 
@@ -84,9 +70,8 @@ IntExt<T>::IntExt(const LLH<T>& llhf, uint64_t nbins, size_t nact)
   , nbins(nbins)
   , cbins(nbins)
   , nact(nact)
+  , width(llhf.hdist_th + 1)
   , hist(nbins, llhf.hdist_th)
-  , fdps_v(nbins + 1)
-  , sdps_v(nbins + 1)
 {
   assert(nact <= WIDTH);
 }
@@ -97,24 +82,11 @@ bool IntExt<T>::try_reset(uint64_t n)
   if (n > cbins) return false;
   nbins = n;
   hist.reset(nbins);
-  fdps_v.clear();
-  sdps_v.clear();
-  fdps_v.resize(nbins + 1);
-  sdps_v.resize(nbins + 1);
   intervals_v.clear();
   skip_v.clear();
-  if (!fdpmax_v.empty()) fdpmax_v.front() = T{};
+  selected_lane.reset();
+  ready = false;
   return true;
-}
-
-template<typename T>
-void IntExt<T>::aggregate_mer(uint32_t hdist, uint64_t i)
-{
-  assert(!has_extrema());
-  hist.add(hdist, i);
-  const bool hit = hdist <= llhf.hdist_th;
-  add_to(fdps_v[i + 1], hit ? llhf.get_fdc(hdist) : llhf.get_fdc());
-  add_to(sdps_v[i + 1], hit ? llhf.get_sdc(hdist) : llhf.get_sdc());
 }
 
 template<typename T>
@@ -128,36 +100,16 @@ void IntExt<T>::skip_mer(uint64_t i)
 template<typename T>
 double IntExt<T>::prepare(std::optional<double> d_seq)
 {
-  assert(!has_extrema());
+  assert(!ready);
   hist.prefix_sum();
   if (!d_seq) {
     const auto t = hist.counts({0, nbins});
     d_seq = llhf.mle(t.hist.data(), t.u);
   }
-  prefix_derivatives();
   orient_lanes(*d_seq);
-  compute_extrema();
+  selected_lane.reset();
+  ready = true;
   return *d_seq;
-}
-
-template<typename T>
-void IntExt<T>::prefix_derivatives()
-{
-  if constexpr (std::is_same_v<T, double>) {
-    for (uint64_t i = 1; i <= nbins; ++i) {
-      fdps_v[i] += fdps_v[i - 1];
-      sdps_v[i] += sdps_v[i - 1];
-    }
-  } else {
-    simde__m512d fdps_acc = simde_mm512_setzero_pd();
-    simde__m512d sdps_acc = simde_mm512_setzero_pd();
-    for (uint64_t i = 1; i <= nbins; ++i) {
-      fdps_acc = simde_mm512_add_pd(fdps_acc, simde_mm512_loadu_pd(fdps_v[i].data()));
-      sdps_acc = simde_mm512_add_pd(sdps_acc, simde_mm512_loadu_pd(sdps_v[i].data()));
-      simde_mm512_storeu_pd(fdps_v[i].data(), fdps_acc);
-      simde_mm512_storeu_pd(sdps_v[i].data(), sdps_acc);
-    }
-  }
 }
 
 template<typename T>
@@ -170,77 +122,61 @@ void IntExt<T>::orient_lanes(double d_seq)
   for (size_t ix = 0; ix < nact; ++ix)
     side_v[ix] = is_high_side(lane_at(thresholds, ix), d_seq);
 
-  if constexpr (std::is_same_v<T, double>) {
-    if (side_v.front()) {
-      for (uint64_t i = 1; i <= nbins; ++i)
-        fdps_v[i] = -fdps_v[i];
-    }
-  } else {
+  if constexpr (!std::is_same_v<T, double>) {
     // Within each side the most extreme threshold gets the first chance to claim a region.
     auto rank = [&](size_t ix) {
       const double t = thresholds[ix];
       return side_v[ix] && has_distance ? (2.0 * UB) - t : t;
     };
     std::sort(thrank_v.begin(), thrank_v.end(), [&](size_t a, size_t b) { return rank(a) < rank(b); });
+  }
 
-    arr<double, WIDTH> sign_mask{};
-    for (size_t ix = 0; ix < nact; ++ix)
-      sign_mask[ix] = side_v[ix] ? -0.0 : 0.0;
-    if (std::none_of(side_v.begin(), side_v.end(), [](bool high) { return high; })) return;
-
-    const simde__m512d mask = simde_mm512_loadu_pd(sign_mask.data());
-    for (uint64_t i = 1; i <= nbins; ++i) {
-      const simde__m512d score = simde_mm512_loadu_pd(fdps_v[i].data());
-      simde_mm512_storeu_pd(fdps_v[i].data(), simde_mm512_xor_pd(score, mask));
+  for (size_t ix = 0; ix < nact; ++ix) {
+    const double sign = side_v[ix] ? -1.0 : 1.0;
+    for (uint32_t hd = 0; hd < width; ++hd) {
+      fdc_v[ix][hd] = sign * lane_at(llhf.get_fdc(hd), ix);
+      sdc_v[ix][hd] = lane_at(llhf.get_sdc(hd), ix);
     }
+    fdc_v[ix][width] = sign * lane_at(llhf.get_fdc(), ix);
+    sdc_v[ix][width] = lane_at(llhf.get_sdc(), ix);
   }
 }
 
 template<typename T>
-bool IntExt<T>::has_extrema() const
+void IntExt<T>::select_lane(size_t ix)
 {
-  // The prefix scan sets its first maximum to negative infinity.
-  return !fdpmax_v.empty() && lane_at(fdpmax_v.front(), 0) == ninf();
-}
+  assert(ready && ix < nact);
+  if (selected_lane == ix) return;
+  if (!fdps_v) fdps_v = std::make_unique_for_overwrite<double[]>(cbins + 1);
+  if (!fdpmax_v) fdpmax_v = std::make_unique_for_overwrite<double[]>(cbins + 1);
+  if (!fdsmin_v) fdsmin_v = std::make_unique_for_overwrite<double[]>(cbins + 1);
 
-template<typename T>
-void IntExt<T>::compute_extrema()
-{
-  if (fdpmax_v.empty()) {
-    fdpmax_v.resize(cbins + 1);
-    fdsmin_v.resize(cbins + 1);
+  const coef_t& coef = fdc_v[ix];
+  fdps_v[0] = 0.0;
+  fdpmax_v[0] = ninf();
+  double prefix_max = ninf();
+  for (uint64_t i = 1; i <= nbins; ++i) {
+    const double s = dot(i, coef);
+    fdps_v[i] = s;
+    prefix_max = std::max(prefix_max, s);
+    fdpmax_v[i] = prefix_max;
   }
-
-  if constexpr (std::is_same_v<T, double>) {
-    fdpmax_v[0] = ninf();
-    std::inclusive_scan(
-      fdps_v.begin() + 1, fdps_v.end(), fdpmax_v.begin() + 1, [](double a, double b) { return std::max(a, b); });
-    std::inclusive_scan(fdps_v.rbegin(),
-                        fdps_v.rend() - 1,
-                        std::make_reverse_iterator(fdsmin_v.begin() + nbins + 1),
-                        [](double a, double b) { return std::min(a, b); });
-  } else {
-    simde__m512d prefix_max = simde_mm512_set1_pd(ninf());
-    simde__m512d suffix_min = simde_mm512_set1_pd(pinf());
-    simde_mm512_storeu_pd(fdpmax_v[0].data(), prefix_max);
-    for (uint64_t i = 1; i <= nbins; ++i) {
-      const uint64_t j = nbins + 1 - i;
-      prefix_max = simde_mm512_max_pd(prefix_max, simde_mm512_loadu_pd(fdps_v[i].data()));
-      suffix_min = simde_mm512_min_pd(suffix_min, simde_mm512_loadu_pd(fdps_v[j].data()));
-      simde_mm512_storeu_pd(fdpmax_v[i].data(), prefix_max);
-      simde_mm512_storeu_pd(fdsmin_v[j].data(), suffix_min);
-    }
+  double suffix_min = pinf();
+  for (uint64_t i = nbins; i > 0; --i) {
+    suffix_min = std::min(suffix_min, fdps_v[i]);
+    fdsmin_v[i] = suffix_min;
   }
+  selected_lane = ix;
 }
 
 template<typename T>
 void IntExt<T>::extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix)
 {
-  assert(has_extrema());
   assert(bins.a <= bins.b && bins.b <= nbins);
   if (bins.a == bins.b) return;
+  select_lane(ix);
   if (skip_v.empty()) {
-    extract_maximal(tau_eff, bins, ix);
+    extract_maximal(tau_eff, bins);
     return;
   }
 
@@ -249,17 +185,17 @@ void IntExt<T>::extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix)
   auto a = first + bins.a;
   while (a != last) {
     const auto b = std::find(a, last, true);
-    if (a != b) extract_maximal(tau_eff, {static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first)}, ix);
+    if (a != b) extract_maximal(tau_eff, {static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first)});
     a = std::find(b, last, false);
   }
 }
 
 // Find maximal intervals whose oriented derivative prefix sum drops.
 template<typename T>
-void IntExt<T>::extract_maximal(uint64_t tau_eff, interval_t bins, size_t ix)
+void IntExt<T>::extract_maximal(uint64_t tau_eff, interval_t bins)
 {
-  auto score = [&](uint64_t i) { return lane_at(fdps_v[i], ix); };
-  if (bins.b >= bins.a + tau_eff && score(bins.b) < score(bins.a)) {
+  const double* s = fdps_v.get();
+  if (bins.b >= bins.a + tau_eff && s[bins.b] < s[bins.a]) {
     intervals_v.emplace_back(bins.a, bins.b);
     return;
   }
@@ -267,16 +203,16 @@ void IntExt<T>::extract_maximal(uint64_t tau_eff, interval_t bins, size_t ix)
   uint64_t b_curr = bins.a;
   uint64_t b_prev = std::numeric_limits<uint64_t>::max();
   for (uint64_t a = bins.a; a <= bins.b; ++a) {
-    const double fdpmax_a = a == 0 ? ninf() : lane_at(fdpmax_v[a - 1], ix);
-    const double fdps_a = score(a);
+    const double fdpmax_a = a == 0 ? ninf() : fdpmax_v[a - 1];
+    const double fdps_a = s[a];
     if (fdpmax_a >= fdps_a) continue;
 
-    while (b_curr < bins.b && lane_at(fdsmin_v[b_curr + 1], ix) < fdps_a) {
+    while (b_curr < bins.b && fdsmin_v[b_curr + 1] < fdps_a) {
       ++b_curr;
     }
 
-    if (b_curr < a + tau_eff || score(b_curr) >= fdps_a || b_curr == b_prev) continue;
-    if (score(b_curr) >= fdpmax_a) {
+    if (b_curr < a + tau_eff || s[b_curr] >= fdps_a || b_curr == b_prev) continue;
+    if (s[b_curr] >= fdpmax_a) {
       intervals_v.emplace_back(a, b_curr);
       b_prev = b_curr;
     }
@@ -289,13 +225,14 @@ void IntExt<T>::merge_intervals(double chisq, size_t ix)
   if (intervals_v.empty()) {
     return;
   }
+  select_lane(ix);
 
   interval_t current = intervals_v.front();
   size_t kept = 0;
   for (size_t i = 1; i < intervals_v.size(); ++i) {
     const interval_t next = intervals_v[i];
-    const double fdiff = lane_at(fdps_v[next.b], ix) - lane_at(fdps_v[current.a], ix);
-    const double sdiff = lane_at(sdps_v[current.a], ix) - lane_at(sdps_v[next.b], ix);
+    const double fdiff = fdps_v[next.b] - fdps_v[current.a];
+    const double sdiff = second_derivative_at(current.a, ix) - second_derivative_at(next.b, ix);
     constexpr double pseudo = 1e-7;
     const double s = ((fdiff * fdiff) + pseudo) / (sdiff + pseudo);
     if (s < chisq && next.a < current.b) {

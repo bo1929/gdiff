@@ -11,7 +11,7 @@ ARCH := $(shell uname -m)
 
 COMPILER_ID := $(shell $(CXX) -v 2>&1 | grep -qi clang && echo clang || echo gcc)
 
-CXXFLAGS  = -std=c++17 -O3 -funroll-loops -flto
+CXXFLAGS  = -std=c++20 -O3 -funroll-loops -flto
 CPPFLAGS  = -I vendor -DBOOST_MATH_STANDALONE
 WFLAGS    = -Wall -Wextra -Wno-unused-result -Wno-unused-parameter
 LDFLAGS   =
@@ -136,7 +136,7 @@ ifeq ($(OS),Darwin)
   endif
 endif
 
-CLANG_TIDY_FLAGS += -std=c++17 -I vendor -DBOOST_MATH_STANDALONE -pthread
+CLANG_TIDY_FLAGS += -std=c++20 -I vendor -DBOOST_MATH_STANDALONE -pthread
 
 # Run clang-tidy and save output
 tidy: $(SOURCES) .clang-tidy | $(BDIR)

@@ -101,15 +101,15 @@ TEST_CASE("coordinate helpers preserve output conventions") {
   const uint64_t enmers = 10;
   const uint32_t k = 5;
 
-  auto iv = bins_to_sequence_coordinates({0, 1}, 2, enmers, k);
+  auto iv = bins_to_coord({0, 1}, 2, enmers, k);
   CHECK(iv.a == 1);
   CHECK(iv.b == 8); // full bp coverage: (1 << 2) + k - 1
 
-  iv = bins_to_sequence_coordinates({1, 3}, 2, enmers, k);
+  iv = bins_to_coord({1, 3}, 2, enmers, k);
   CHECK(iv.a == 5);
   CHECK(iv.b == enmers + k - 1);
 
-  iv = bins_to_sequence_coordinates({0, 2}, 0, 2, k);
+  iv = bins_to_coord({0, 2}, 0, 2, k);
   CHECK(iv.a == 1);
   CHECK(iv.b == k + 1);
 }

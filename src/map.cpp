@@ -476,7 +476,7 @@ void IntMap::score_intervals(ext_t& ext,
       p_interval = lr_pvalue(likelihood_ratio_statistic(nll_bg, nll_mle));
     }
 
-    const interval_t coords = bins_to_sequence_coordinates(candidate.bins, opts.bin_shift, enmers, k);
+    const interval_t coords = bins_to_coord(candidate.bins, opts.bin_shift, enmers, k);
     records_v.push_back(
       {bix, coords, candidate.lane, is_rc, strand, d, d_seq, p_interval, nanx(), gamma_pvalue(d, bg.gamma_fit)});
   }
@@ -652,48 +652,83 @@ void BackgroundSampler::plan(uint64_t sample_size)
 
 void BackgroundSampler::evaluate(ThreadPool& pool)
 {
-  const uint32_t nworkers = pool.size();
-  const scan_ctx_t ctx = make_scan_ctx(sketch, bin_shift, hdist_th);
+  const scan_ctx_t ctx = make_scan_ctx(sketch, 0, hdist_th);
 
-  struct task_t
+  // Overlapping windows of a source form a run, scanned once into a byte per k-mer.
+  struct run_t
   {
-    uint32_t batch;
-    uint64_t a, b;
+    uint64_t bix;
+    uint64_t enmers;
+    uint64_t j0, j1;
+    uint64_t off;
   };
-  vec<task_t> tasks_v;
-  for (uint32_t bi = 0; bi < batches_v.size(); ++bi) {
-    const batch_t& b = batches_v[bi];
-    const uint64_t nper = std::max<uint64_t>(4, (b.nsamples + nworkers * 4 - 1) / (nworkers * 4));
-    for (uint64_t s0 = 0; s0 < b.nsamples; s0 += nper)
-      tasks_v.push_back({bi, s0, std::min(s0 + nper, b.nsamples)});
+  vec<run_t> runs_v;
+  vec<size_t> run_ix_v(points_v.size());
+  for (const batch_t& b : batches_v) {
+    for (uint64_t s = 0; s < b.nsamples; ++s) {
+      const uint64_t jx = points_v[b.point0 + s].start << bin_shift;
+      const uint64_t jy = std::min(jx + nwinmers, b.enmers);
+      run_t* last = (s == 0) ? nullptr : &runs_v.back();
+      if (last && jx >= last->j0 && jx < last->j1)
+        last->j1 = std::max(last->j1, jy);
+      else
+        runs_v.push_back({b.bix, b.enmers, jx, jy, 0});
+      run_ix_v[b.point0 + s] = runs_v.size() - 1;
+    }
   }
+  uint64_t nbytes = 0;
+  for (run_t& r : runs_v) {
+    r.off = nbytes;
+    nbytes += r.j1 - r.j0;
+  }
+  vec<uint8_t> hd_fw_v(nbytes, block_scan_t::ambiguous);
+  vec<uint8_t> hd_rc_v(sketch_canonical ? 0 : nbytes, block_scan_t::ambiguous);
 
-  pool.parallel_for(tasks_v.size(), 1, [&](uint64_t ti) {
-    const task_t& t = tasks_v[ti];
-    const batch_t& b = batches_v[t.batch];
-    const char* cseq = batch_v[b.bix].seq.data();
-    if (sketch_canonical) {
-      window_counts_t agg(hdist_th);
-      for (uint64_t s = t.a; s < t.b; ++s) {
-        sample_point_t& p = points_v[b.point0 + s];
-        const uint64_t jx = p.start << bin_shift;
-        const uint64_t jy = std::min(jx + nwinmers, b.enmers);
-        agg.clear();
-        scan_mers_range<true>(ctx, cseq, jx, jy, agg);
-        p.d = llhf.mle(agg.hist(), agg.u);
-      }
-    } else {
-      swindow_counts_t agg(hdist_th);
-      for (uint64_t s = t.a; s < t.b; ++s) {
-        sample_point_t& p = points_v[b.point0 + s];
-        const uint64_t jx = p.start << bin_shift;
-        const uint64_t jy = std::min(jx + nwinmers, b.enmers);
-        agg.clear();
-        scan_mers_range<false>(ctx, cseq, jx, jy, agg);
-        const double d_fw = llhf.mle(agg.hist_fw(), agg.u_fw);
-        const double d_rc = llhf.mle(agg.hist_rc(), agg.u_rc);
-        const auto picked = select_strand_distance(d_fw, d_rc);
-        p.d = picked.first;
+  // Pieces of a run write disjoint bytes.
+  constexpr uint64_t piece_mers = uint64_t(1) << 16;
+  struct piece_t
+  {
+    size_t run;
+    uint64_t j0, j1;
+  };
+  vec<piece_t> pieces_v;
+  for (size_t ri = 0; ri < runs_v.size(); ++ri)
+    for (uint64_t j = runs_v[ri].j0; j < runs_v[ri].j1; j += piece_mers)
+      pieces_v.push_back({ri, j, std::min(j + piece_mers, runs_v[ri].j1)});
+
+  pool.parallel_for(pieces_v.size(), 1, [&](uint64_t pi) {
+    const piece_t& p = pieces_v[pi];
+    const run_t& r = runs_v[p.run];
+    const char* cseq = batch_v[r.bix].seq.data();
+    const block_scan_t scanner{hd_fw_v.data() + r.off, sketch_canonical ? nullptr : hd_rc_v.data() + r.off, r.j0, hdist_th};
+    if (sketch_canonical)
+      scan_mers_range<true>(ctx, cseq, p.j0, p.j1, scanner);
+    else
+      scan_mers_range<false>(ctx, cseq, p.j0, p.j1, scanner);
+  });
+
+  const uint32_t nworkers = pool.size();
+  const uint64_t npoints = points_v.size();
+  const uint64_t nper = std::max<uint64_t>(4, (npoints + nworkers * 4 - 1) / (nworkers * 4));
+  pool.parallel_for((npoints + nper - 1) / nper, 1, [&](uint64_t ti) {
+    window_counts_t fw(hdist_th), rc(hdist_th);
+    const auto count = [](const uint8_t* hd, uint64_t n, window_counts_t& agg) {
+      agg.clear();
+      for (uint64_t j = 0; j < n; ++j)
+        if (hd[j] != block_scan_t::ambiguous) agg(0, hd[j], false);
+    };
+    for (uint64_t px = ti * nper; px < std::min(npoints, (ti + 1) * nper); ++px) {
+      sample_point_t& p = points_v[px];
+      const run_t& r = runs_v[run_ix_v[px]];
+      const uint64_t jx = p.start << bin_shift;
+      const uint64_t n = std::min(jx + nwinmers, r.enmers) - jx;
+      const uint64_t at = r.off + (jx - r.j0);
+      count(hd_fw_v.data() + at, n, fw);
+      if (sketch_canonical) {
+        p.d = llhf.mle(fw.hist(), fw.u);
+      } else {
+        count(hd_rc_v.data() + at, n, rc);
+        p.d = select_strand_distance(llhf.mle(fw.hist(), fw.u), llhf.mle(rc.hist(), rc.u)).first;
       }
     }
   });

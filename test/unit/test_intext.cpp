@@ -97,13 +97,96 @@ TEST_CASE("reset starts a fresh scan in reused buffers") {
   CHECK(counts.hist == fresh.counts({0, 8}).hist);
   CHECK(counts.u == 1);
   CHECK(counts.v == 1);
-  CHECK(ext.get_fdps_v() == fresh.get_fdps_v());
-  CHECK(ext.get_sdps_v() == fresh.get_sdps_v());
+  for (uint64_t i = 0; i <= 8; ++i) {
+    CHECK(ext.first_derivative_at(i, 0) == fresh.first_derivative_at(i, 0));
+    CHECK(ext.second_derivative_at(i, 0) == fresh.second_derivative_at(i, 0));
+  }
   CHECK(intervals_equal(ext.get_intervals_v(), fresh.get_intervals_v()));
 }
 
 } // TEST_SUITE
 
+TEST_SUITE("IntExt derivative prefix sums")
+{
+
+  static cmlane_t spread_thresholds()
+  {
+    cmlane_t dths{};
+    for (size_t i = 0; i < rwidth; ++i)
+      dths[i] = 0.02 + (0.05 * static_cast<double>(i));
+    return dths;
+  }
+
+  TEST_CASE("C and S are the running sums of the per-k-mer derivative coefficients")
+  {
+    const LLH<cmlane_t> llhf(27, 11, 0.5, 4, spread_thresholds());
+    const uint64_t nbins = 40;
+    IntExt<cmlane_t> ext(llhf, nbins);
+
+    std::mt19937 rng(7);
+    std::uniform_int_distribution<uint32_t> pick_hd(0, 6);
+    std::uniform_int_distribution<uint32_t> pick_n(0, 3);
+    vec<vec<uint32_t>> mers_v(nbins);
+    for (uint64_t i = 0; i < nbins; ++i) {
+      for (uint32_t n = pick_n(rng); n > 0; --n) {
+        mers_v[i].push_back(pick_hd(rng));
+        ext.aggregate_mer(mers_v[i].back(), i);
+      }
+    }
+    const double d_seq = 0.1;
+    ext.prepare(d_seq);
+
+    for (size_t lane = 0; lane < rwidth; ++lane) {
+      CAPTURE(lane);
+      REQUIRE(ext.is_high_lane(lane) == (llhf.get_extrema()[lane] > d_seq));
+      const double sign = ext.is_high_lane(lane) ? -1.0 : 1.0;
+      double f = 0.0;
+      double s = 0.0;
+      CHECK(ext.first_derivative_at(0, lane) == 0.0);
+      CHECK(ext.second_derivative_at(0, lane) == 0.0);
+      for (uint64_t i = 0; i < nbins; ++i) {
+        for (const uint32_t hd : mers_v[i]) {
+          const bool hit = hd <= llhf.hdist_th;
+          f += sign * (hit ? llhf.get_fdc(hd)[lane] : llhf.get_fdc()[lane]);
+          s += hit ? llhf.get_sdc(hd)[lane] : llhf.get_sdc()[lane];
+        }
+        CHECK(ext.first_derivative_at(i + 1, lane) == doctest::Approx(f).epsilon(1e-12));
+        CHECK(ext.second_derivative_at(i + 1, lane) == doctest::Approx(s).epsilon(1e-12));
+      }
+    }
+  }
+
+  TEST_CASE("extraction does not depend on the order lanes are visited")
+  {
+    const LLH<cmlane_t> llhf(27, 11, 0.5, 4, spread_thresholds());
+    const uint64_t nbins = 60;
+    IntExt<cmlane_t> ext(llhf, nbins);
+    for (uint64_t i = 0; i < nbins; ++i) {
+      const bool close = (i / 10) % 2 == 0;
+      ext.aggregate_mer(close ? 0 : 5, i);
+      ext.aggregate_mer(close ? 1 : 3, i);
+    }
+    ext.prepare();
+
+    auto collect = [&](size_t lane) {
+      ext.clear_intervals();
+      ext.extract_intervals(2, {0, nbins}, lane);
+      ext.merge_intervals(33.0, lane);
+      return ext.get_intervals_v();
+    };
+    vec<vec<interval_t>> forward_v(rwidth);
+    for (size_t lane = 0; lane < rwidth; ++lane)
+      forward_v[lane] = collect(lane);
+    size_t nonempty = 0;
+    for (size_t lane = rwidth; lane-- > 0;) {
+      CAPTURE(lane);
+      CHECK(intervals_equal(collect(lane), forward_v[lane]));
+      nonempty += forward_v[lane].empty() ? 0 : 1;
+    }
+    CHECK(nonempty > 0);
+  }
+
+} // TEST_SUITE
 
 TEST_SUITE("IntExt<double>::merge_intervals") {
 

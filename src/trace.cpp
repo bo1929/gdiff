@@ -102,14 +102,12 @@ void TraceSC::write_per_strand(const qseq_t& query,
     d_roll_v[i] = llhf.mle(c.hist.data(), c.u);
   });
 
-  const vec<cmlane_t>& fdps_v = ext.get_fdps_v();
-  const vec<cmlane_t>& sdps_v = ext.get_sdps_v();
   const size_t nlanes = thresholds_v.size();
   const str& rname = sketch.get_rname();
   std::ostream& os = std::cout;
   for (uint64_t i = 0; i < nbins; ++i) {
     const counts_t c = ext.counts({i, i + 1});
-    const interval_t bp = bins_to_sequence_coordinates({i, i + 1}, bin_shift, enmers, k);
+    const interval_t bp = bins_to_coord({i, i + 1}, bin_shift, enmers, k);
 
     tsv_row row(os);
     row(query.qid)(bp.a)(bp.b)(rname);
@@ -121,9 +119,9 @@ void TraceSC::write_per_strand(const qseq_t& query,
     put(row, view.d_seq);
     put(row, d_roll_v[i]);
     for (size_t lane = 0; lane < nlanes; ++lane)
-      put(row, fdps_v[i + 1][lane]);
+      put(row, ext.first_derivative_at(i + 1, lane));
     for (size_t lane = 0; lane < nlanes; ++lane)
-      put(row, sdps_v[i + 1][lane]);
+      put(row, ext.second_derivative_at(i + 1, lane));
     os << '\n';
   }
 }

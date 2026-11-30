@@ -226,4 +226,26 @@ struct swindow_counts_t
   inline void skip_mer(uint64_t /*bin*/) const noexcept {}
 };
 
+struct block_scan_t
+{
+  static constexpr uint8_t ambiguous = 0xFF;
+
+  uint8_t* fw = nullptr;
+  uint8_t* rc = nullptr;
+  uint64_t base = 0;
+  uint32_t hdist_th = 0;
+
+  inline void operator()(uint64_t j, uint32_t hd, bool is_rc) const noexcept
+  {
+    const uint8_t v = static_cast<uint8_t>(hd <= hdist_th ? hd : hdist_th + 1);
+    if (is_rc) {
+      rc[j - base] = v;
+    } else {
+      fw[j - base] = v;
+    }
+  }
+
+  inline void skip_mer(uint64_t) const noexcept {}
+};
+
 #endif

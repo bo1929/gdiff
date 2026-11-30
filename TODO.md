@@ -1,6 +1,3 @@
-# TODO
-- Simplify trace and map.
-
 ## Map / detection
 
 * Measure how scanning many windows inflates calls at the default `--levels`, especially at the
@@ -15,6 +12,9 @@
   positions).
 * Container loads should reject headers whose counts exceed the remaining file bytes before
   resizing (`nsketches` for the index, `nwins` for the window list).
+* `map` runs the references of a container one at a time; only background sampling uses the
+  thread pool. Concurrent references would need per-worker extractors and a serial sampler
+  inside each worker (`ThreadPool::parallel_for` does not nest).
 
 ## roll
 
@@ -22,14 +22,17 @@
 
 ## Memory
 
-* `Histogram::hist_v` and `u_v` store 64-bit prefix counts. Use 32-bit counters when the
-  query's k-mer count fits, with 64-bit counters for longer queries.
+* `Histogram::hist_v` and `u_v` store 64-bit prefix counts (40 of the ~65 bytes per bin at
+  `--hdist-th 3`). Plain 32-bit counters wrap for a record past 2^32 k-mers; 64-bit checkpoints
+  per block of bins with 32-bit offsets inside a block would stay exact at half the size.
 * `map` has no low-memory or batched mode: the whole query is loaded (`QSeq` with
-  `bpmax = uint64_max`) and the per-bin extrema arrays are kept for every bin.
-* Share the packed `skip_v` between the two extractors for a strand-aware query.
+  `bpmax = uint64_max`) and each strand keeps its prefix histogram for every bin.
+* Share the packed `skip_v` and the per-lane arrays (C, its prefix maxima and suffix minima)
+  between the two extractors for a strand-aware query; the strands are extracted one at a time.
 * `build_sketch`'s key-buffer reserve is sized from the first sequence only; a short first
   record in a large multi-FASTA causes repeated reallocations of `keys_v`.
 * No peak-`IntExt`-bytes estimate and no `-b` recommendation warning.
+* Revisit `MADV_DONTNEED` after each sketch load in `map`, `roll` and `dist`.
 
 ## Tests / regression
 

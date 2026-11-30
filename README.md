@@ -13,7 +13,7 @@ The same sketch supports three analyses:
 
 ## Installation
 
-Requires a C++17 compiler (clang or GCC), Make, and zlib.
+Requires a C++20 compiler (clang or GCC), Make, and zlib.
 libcurl is optional and enables URL input when available at build time.
 
 ```bash

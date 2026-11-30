@@ -27,7 +27,7 @@ struct record_t
 };
 
 // Convert zero-based half-open bins to one-based inclusive base coordinates.
-inline interval_t bins_to_sequence_coordinates(interval_t bins, uint64_t bin_shift, uint64_t enmers, uint32_t k)
+inline interval_t bins_to_coord(interval_t bins, uint64_t bin_shift, uint64_t enmers, uint32_t k)
 {
   assert(bins.a < bins.b);
   const uint64_t a = (bins.a << bin_shift) + 1;

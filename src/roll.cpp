@@ -18,26 +18,6 @@
 
 namespace {
 
-  struct block_scan_t
-  {
-    uint8_t* fw = nullptr;
-    uint8_t* rc = nullptr;
-    uint64_t base = 0;
-    uint32_t hdist_th = 0;
-
-    inline void operator()(uint64_t j, uint32_t hd, bool is_rc) const noexcept
-    {
-      const uint8_t v = static_cast<uint8_t>(hd <= hdist_th ? hd : hdist_th + 1);
-      if (is_rc) {
-        rc[j - base] = v;
-      } else {
-        fw[j - base] = v;
-      }
-    }
-
-    inline void skip_mer(uint64_t) const noexcept {}
-  };
-
   struct sliding_counts_t
   {
     arr<uint64_t, hdist_bound + 1> hist_v{};
@@ -59,7 +39,7 @@ namespace {
 
     void add(uint8_t v) noexcept
     {
-      if (v == 0xFF) return;
+      if (v == block_scan_t::ambiguous) return;
       if (v <= hdist_th) {
         ++hist_v[v];
         ++t;
@@ -70,7 +50,7 @@ namespace {
 
     void remove(uint8_t v) noexcept
     {
-      if (v == 0xFF) return;
+      if (v == block_scan_t::ambiguous) return;
       if (v <= hdist_th) {
         --hist_v[v];
         --t;
@@ -134,9 +114,9 @@ namespace {
     const uint64_t seg = r1 - r0;
 
     const scan_ctx_t sctx = make_scan_ctx(rctx.reference, 0, rctx.hdist_th);
-    vec<uint8_t> hd_fw_v(seg, 0xFF);
+    vec<uint8_t> hd_fw_v(seg, block_scan_t::ambiguous);
     vec<uint8_t> hd_rc_v;
-    if constexpr (!Canonical) hd_rc_v.assign(seg, 0xFF);
+    if constexpr (!Canonical) hd_rc_v.assign(seg, block_scan_t::ambiguous);
     scan_block<Canonical>(sctx, q.seq, r0, r1, hd_fw_v, hd_rc_v);
 
     sliding_counts_t counts_fw(rctx.hdist_th);

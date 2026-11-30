@@ -2,6 +2,8 @@
 #define _INTEXT_HPP
 
 #include "llh.hpp"
+#include <cassert>
+#include <memory>
 #include <optional>
 
 struct counts_t
@@ -21,6 +23,9 @@ public:
   void prefix_sum();
   [[nodiscard]] counts_t counts(interval_t bins) const;
 
+  const uint64_t* row(uint64_t i) const { return hist_v.data() + (i * width); }
+  uint64_t get_u(uint64_t i) const { return u_v[i]; }
+
 private:
   uint64_t nbins;
   uint32_t width;
@@ -36,9 +41,12 @@ class IntExt
 public:
   IntExt(const LLH<T>& llhf, uint64_t nbins, size_t nact = WIDTH);
 
-  // Reuse the scan storage if it can hold the new number of bins.
   bool try_reset(uint64_t nbins);
-  void aggregate_mer(uint32_t hdist, uint64_t i);
+  void aggregate_mer(uint32_t hdist, uint64_t i)
+  {
+    assert(!ready);
+    hist.add(hdist, i);
+  }
   void skip_mer(uint64_t i);
   double prepare(std::optional<double> d_seq = std::nullopt);
   // Clear between lanes. Extraction can append results from multiple gaps in the current lane.
@@ -51,27 +59,40 @@ public:
   bool is_skip(uint64_t i) const { return !skip_v.empty() && skip_v[i]; }
   [[nodiscard]] counts_t counts(interval_t bins) const { return hist.counts(bins); }
   uint64_t get_nbins() const { return nbins; }
-  const vec<T>& get_fdps_v() const { return fdps_v; }
-  const vec<T>& get_sdps_v() const { return sdps_v; }
+  double first_derivative_at(uint64_t i, size_t ix) const { return dot(i, fdc_v[ix]); }
+  double second_derivative_at(uint64_t i, size_t ix) const { return dot(i, sdc_v[ix]); }
 
 private:
-  void prefix_derivatives();
+  // Coefficients by Hamming distance up to the threshold, then the miss coefficient at index width.
+  using coef_t = arr<double, 1 + hdist_bound + 1>;
+
+  double dot(uint64_t i, const coef_t& coef) const
+  {
+    const uint64_t* row = hist.row(i);
+    double sum = static_cast<double>(hist.get_u(i)) * coef[width];
+    for (uint32_t hd = 0; hd < width; ++hd)
+      sum += static_cast<double>(row[hd]) * coef[hd];
+    return sum;
+  }
   void orient_lanes(double d_seq);
-  bool has_extrema() const;
-  void compute_extrema();
-  void extract_maximal(uint64_t tau_eff, interval_t bins, size_t ix);
+  void select_lane(size_t ix);
+  void extract_maximal(uint64_t tau_eff, interval_t bins);
 
   const LLH<T>& llhf;
   uint64_t nbins;
   const uint64_t cbins;
   const size_t nact;
+  const uint32_t width;
   Histogram hist;
-  vec<T> fdps_v;             // first derivative prefix sum, C[0] = 0
-  vec<T> sdps_v;             // second derivative prefix sum, S[0] = 0
-  vec<T> fdpmax_v;           // prefix maxima of C
-  vec<T> fdsmin_v;           // suffix minima of C
-  vec<size_t> thrank_v;      // lanes in extraction order
-  arr<bool, WIDTH> side_v{}; // T : high side, F : low side (or invalid?)
+  arr<coef_t, WIDTH> fdc_v{};
+  arr<coef_t, WIDTH> sdc_v{};
+  std::unique_ptr<double[]> fdps_v;
+  std::unique_ptr<double[]> fdpmax_v;
+  std::unique_ptr<double[]> fdsmin_v;
+  std::optional<size_t> selected_lane;
+  bool ready = false;
+  vec<size_t> thrank_v;
+  arr<bool, WIDTH> side_v{};
   vec<interval_t> intervals_v;
   vec<bool> skip_v; // lazily allocated per-bin breaks for ambiguous k-mers
 };

@@ -4,9 +4,11 @@
 #include "doctest/doctest.h"
 #include "map.hpp"
 #include "random.hpp"
+#include "scan.hpp"
 #include "sketch.hpp"
 #include "test_util.hpp"
 #include "tpool.hpp"
+#include "windows.hpp"
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -533,6 +535,54 @@ TEST_CASE("samples each valid start at most once and keeps finite distances")
     // The tiny all-A query can be unmapped; NaN is valid, but a finite d must be in range.
     const bool ok = std::isnan(p.d) || (p.d >= 0.0 && p.d <= 1.0);
     CHECK(ok);
+  }
+}
+
+TEST_CASE("overlapping windows read from a shared run match a scan of each window" * doctest::skip(!test_data_available()))
+{
+  constexpr uint64_t tau = 200;
+  constexpr uint64_t bin_shift = 2;
+  constexpr uint64_t sample_size = 20000;
+  constexpr uint32_t hdist_th = 4;
+  for (const bool strand_aware : {false, true}) {
+    CAPTURE(strand_aware);
+    const auto fx = intmap_fixture_t::load("G000341695", "G000025025", strand_aware);
+    const vec<qseq_t>& batch_v = fx.qs->get_batch_v();
+    const uint64_t k = fx.sketch.get_k();
+    const uint64_t nwinmers = get_nwinmers(tau, bin_shift);
+    const scan_ctx_t ctx = make_scan_ctx(fx.sketch, bin_shift, hdist_th);
+    const LLH<double> llhf = make_llhf(fx.sketch, hdist_th);
+
+    for (const uint32_t nthreads : {1u, 3u}) {
+      CAPTURE(nthreads);
+      seed = 42;
+      init_thread_rng(0);
+      ThreadPool pool(nthreads);
+      BackgroundSampler sampler(fx.sketch, batch_v, tau, bin_shift, hdist_th);
+      const auto points = sampler.sample(sample_size, pool);
+      REQUIRE(points.size() > sample_size / 2);
+
+      size_t nfinite = 0;
+      for (const auto& p : points) {
+        const str& seq = batch_v[p.bix].seq;
+        const uint64_t jx = p.start << bin_shift;
+        const uint64_t jy = std::min(jx + nwinmers, seq.size() - k + 1);
+        double expected = nanx();
+        if (strand_aware) {
+          swindow_counts_t agg(hdist_th);
+          scan_mers_range<false>(ctx, seq.data(), jx, jy, agg);
+          expected = select_strand_distance(llhf.mle(agg.hist_fw(), agg.u_fw), llhf.mle(agg.hist_rc(), agg.u_rc)).first;
+        } else {
+          window_counts_t agg(hdist_th);
+          scan_mers_range<true>(ctx, seq.data(), jx, jy, agg);
+          expected = llhf.mle(agg.hist(), agg.u);
+        }
+        nfinite += std::isfinite(expected) ? 1 : 0;
+        const bool same = (std::isnan(expected) && std::isnan(p.d)) || expected == p.d;
+        CHECK(same);
+      }
+      CHECK(nfinite > points.size() / 2);
+    }
   }
 }
 
