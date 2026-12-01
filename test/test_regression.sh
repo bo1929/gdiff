@@ -520,7 +520,7 @@ version="$(cat "$WORK/version.txt")"
 cmp -s "$WORK/help-bare.txt" "$WORK/help.txt" || fail "gdiff without arguments differs from --help"
 [ ! -s "$WORK/help-bare.err" ] || fail "gdiff without arguments wrote to stderr"
 grep -Fq "gdiff $version" "$WORK/help.txt" || fail "--help omitted the version"
-for subcommand in sketch map dist merge info roll trace; do
+for subcommand in sketch map detect dist merge info roll trace; do
   "$GDIFF" "$subcommand" --help > "$WORK/help-$subcommand.txt" || fail "$subcommand --help failed"
   grep -Fq "gdiff $version" "$WORK/help-$subcommand.txt" || fail "$subcommand --help omitted the version"
   "$GDIFF" "$subcommand" > "$WORK/bare-$subcommand.txt" 2> "$WORK/bare-$subcommand.err" || fail "$subcommand without arguments failed"
@@ -530,6 +530,60 @@ done
 if grep -qE '^[[:blank:]]{20,}[^[:blank:]]' "$WORK/help.txt" "$WORK"/help-*.txt; then
   fail "help contains a wrapped description"
 fi
+
+# -- Phase 12: detect -----------------------------------------------------------
+echo "=== Phase 12: detect ==="
+DETECT_OPTS="-l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3"
+detect_once() { # $1 = output file
+  "$GDIFF" detect $DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+    > "$1" 2>/dev/null
+}
+
+detect_once "$WORK/detect.tsv" || fail "detect failed"
+has_records "$WORK/detect.tsv" || fail "detect produced no records"
+grep -q '^# anchors	' "$WORK/detect.tsv" || fail "detect omitted the # anchors line"
+grep -q '^# window_model	' "$WORK/detect.tsv" && fail "detect still reports a # window_model line"
+[ "$(strip_comments "$WORK/detect.tsv" | head -n 1)" = \
+  "$(printf 'seq\tseq_len\tstart\tend\treference\tthreshold\tside\td\td_seq\tselected_fraction\ttail')" ] ||
+  fail "detect header changed"
+
+# -o must write exactly what stdout would, and the run must be deterministic.
+"$GDIFF" detect $DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+  -o "$WORK/detect_o.tsv" >/dev/null 2>&1 || fail "detect -o failed"
+strip_comments "$WORK/detect.tsv" > "$WORK/detect.data"
+strip_comments "$WORK/detect_o.tsv" > "$WORK/detect_o.data"
+cmp -s "$WORK/detect.data" "$WORK/detect_o.data" || fail "detect -o differs from the stdout report"
+detect_once "$WORK/detect2.tsv"
+strip_comments "$WORK/detect2.tsv" > "$WORK/detect2.data"
+cmp -s "$WORK/detect.data" "$WORK/detect2.data" || fail "detect output is not stable"
+
+# Every record names one of the given cutoffs on the matching side of d_seq, stays inside the
+# sequence, and carries a selected fraction and a tail probability (or NA).
+if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
+  NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
+  {
+    th = $(col["threshold"]) + 0
+    ds = $(col["d_seq"]) + 0
+    if (th != 0.02 && th != 0.3) bad = 1
+    else if (th <= ds && $(col["side"]) != "low") bad = 2
+    else if (th > ds && $(col["side"]) != "high") bad = 3
+    else if ($(col["start"]) < 1 || $(col["end"]) > $(col["seq_len"])) bad = 4
+    else if ($(col["selected_fraction"]) + 0 < 0 || $(col["selected_fraction"]) + 0 > 1) bad = 5
+    else if ($(col["tail"]) != "NA" &&
+             ($(col["tail"]) + 0 < 0 || $(col["tail"]) + 0 > 1)) bad = 6
+  }
+  END { exit bad ? 1 : 0 }'; then
+  fail "a detect record carried an unexpected threshold, side, coordinate, selected fraction, or tail"
+fi
+
+# Independent levels enumerate every cutoff and can only add calls, never remove them.
+"$GDIFF" detect $DETECT_OPTS --independent-levels "genomes/${first_query}.fna.gz" \
+  "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_ind.tsv" 2>/dev/null || fail "detect --independent-levels failed"
+has_records "$WORK/detect_ind.tsv" || fail "detect --independent-levels produced no records"
+n_gap="$(strip_comments "$WORK/detect.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
+n_ind="$(strip_comments "$WORK/detect_ind.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
+[ "$n_ind" -ge "$n_gap" ] || fail "detect --independent-levels reported fewer rows ($n_ind < $n_gap)"
+echo "PASS: detect"
 
 # -- Summary -------------------------------------------------------------------
 echo ""

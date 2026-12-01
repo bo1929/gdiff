@@ -1,8 +1,10 @@
 #ifndef _WINDOWS_HPP
 #define _WINDOWS_HPP
 
+#include "msg.hpp"
 #include "types.hpp"
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <random>
 
@@ -90,10 +92,36 @@ struct window_plan_t
   }
 };
 
-inline uint64_t get_nwinmers(uint64_t tau, uint64_t bin_shift) noexcept
+// Convert zero-based half-open bins to one-based inclusive base coordinates.
+inline interval_t bins_to_coord(interval_t bins, uint64_t bin_shift, uint64_t enmers, uint32_t k)
+{
+  assert(bins.a < bins.b);
+  const uint64_t a = (bins.a << bin_shift) + 1;
+  const uint64_t b = std::min(bins.b << bin_shift, enmers) + k - 1;
+  return {a, b};
+}
+
+inline uint64_t tau_in_bins(uint64_t tau, uint64_t bin_shift) noexcept
 {
   const uint64_t bin_size = uint64_t(1) << bin_shift;
   return std::max<uint64_t>(1, (tau + bin_size - 1) >> bin_shift) << bin_shift;
+}
+
+inline uint64_t ceil_bins(uint64_t len, uint64_t bin_shift) { return (len + (uint64_t(1) << bin_shift) - 1) >> bin_shift; }
+
+inline bool validate_binning(uint64_t bin_shift, uint64_t tau)
+{
+  bool is_invalid = false;
+  if (bin_shift > 16) {
+    is_invalid = true;
+    error_msg("--bin-shift must be in [0, 16]; got ", bin_shift);
+  }
+  const uint64_t bin_size = (bin_shift <= 16) ? (uint64_t(1) << bin_shift) : 0;
+  if (tau && bin_size > tau) {
+    is_invalid = true;
+    error_msg("--bin-shift gives a bin size of ", bin_size, ", which exceeds -l ", tau);
+  }
+  return !is_invalid;
 }
 
 window_plan_t make_window_plan(const vec<uint64_t>& len_v,

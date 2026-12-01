@@ -99,6 +99,16 @@ public:
 
   T get_extrema() const { return extrema; }
 
+  void fill_derivatives(double d, double* fdc, double* sdc) const
+  {
+    for (uint32_t x = 0; x <= hdist_th; ++x) {
+      fdc[x] = compute_fdc_v(d, x);
+      sdc[x] = compute_sdc_v(d, x);
+    }
+    fdc[hdist_th + 1] = compute_fdc_u(d);
+    sdc[hdist_th + 1] = compute_sdc_u(d);
+  }
+
   std::pair<uint8_t, uint8_t> get_sign_bv() const
   {
     uint8_t positive_bv = 0, negative_bv = 0;
@@ -284,9 +294,9 @@ private:
     return ((fd * gpd) - (gd * fpd)) / (fd * fd);
   }
 
-  T sign;
-  T fdc_u;
-  T sdc_u;
+  T sign{};
+  T fdc_u{};
+  T sdc_u{};
   vec<T> fdc_v;
   vec<T> sdc_v;
 };

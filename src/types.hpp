@@ -34,6 +34,8 @@ struct interval_t
     , b(b)
   {
   }
+
+  bool operator==(const interval_t&) const = default;
 };
 
 using xy_t = std::pair<double, double>;

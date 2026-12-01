@@ -549,7 +549,7 @@ TEST_CASE("overlapping windows read from a shared run match a scan of each windo
     const auto fx = intmap_fixture_t::load("G000341695", "G000025025", strand_aware);
     const vec<qseq_t>& batch_v = fx.qs->get_batch_v();
     const uint64_t k = fx.sketch.get_k();
-    const uint64_t nwinmers = get_nwinmers(tau, bin_shift);
+    const uint64_t nwinmers = tau_in_bins(tau, bin_shift);
     const scan_ctx_t ctx = make_scan_ctx(fx.sketch, bin_shift, hdist_th);
     const LLH<double> llhf = make_llhf(fx.sketch, hdist_th);
 

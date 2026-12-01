@@ -2,33 +2,17 @@
 #define _MAP_HPP
 
 #include "CLI11.hpp"
+#include "bgamma.hpp"
 #include "intext.hpp"
 #include "msg.hpp"
-#include "records.hpp"
 #include "rqseq.hpp"
 #include "sketch.hpp"
 #include "tpool.hpp"
+#include "windows.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
-
-inline bool validate_binning(uint64_t bin_shift, uint64_t tau)
-{
-  bool is_invalid = false;
-  if (bin_shift > 16) {
-    is_invalid = true;
-    error_msg("--bin-shift must be in [0, 16]; got ", bin_shift);
-  }
-  const uint64_t bin_size = (bin_shift <= 16) ? (uint64_t(1) << bin_shift) : 0;
-  if (tau && bin_size > tau) {
-    is_invalid = true;
-    error_msg("--bin-shift gives a bin size of ", bin_size, ", which exceeds -l ", tau);
-  }
-  return !is_invalid;
-}
-
-inline uint64_t ceil_bins(uint64_t len, uint64_t bin_shift) { return (len + (uint64_t(1) << bin_shift) - 1) >> bin_shift; }
 
 // One map pass: thresholds, background sampling and the detection mode.
 struct map_opts
@@ -42,18 +26,6 @@ struct map_opts
   vec<double> thresholds_v;        // Explicit distance thresholds; when non-empty overrides levels.
   bool independent_levels = false; // Each lane enumerates its own; false makes each side in order of extremity.
 };
-
-// A background pool smaller than this cannot support a significance verdict; `--sample-size` is
-// either 0 (skip the test) or at least this large, and a record is tested against at least a tenth
-// of the requested pool.
-inline constexpr uint64_t min_sample_size = 100;
-inline constexpr uint64_t sample_size_reqf = 10; // denominator for the positive-tail fit minimum
-
-// The background fit needs at least min_fit_windows windows above the floor spike whatever the
-// pool size (the reference is skipped below it), and thresholds from fewer than warn_fit_windows
-// are reported as unstable.
-inline constexpr size_t min_fit_windows = 50;
-inline constexpr size_t warn_fit_windows = 100;
 
 // `--levels` budgets the lanes: two thresholds per level, so at most rwidth / 2 levels fit the
 // register; the CLI caps the list at max_levels.
@@ -111,25 +83,6 @@ private:
   vec<batch_t> batches_v;
 };
 
-// The background distance distribution: a point mass p0 at `d_floor` plus a gamma above it.
-struct gamma_fit_t
-{
-  double shape = nanx();
-  double scale = nanx();
-  double p0 = 0.0;
-  double d_floor = nanx();
-  bool via_ml = false;
-};
-
-// Method-of-moments gamma fit; false when the sample is smaller than `min_samples` or degenerate
-// (zero variance). It is the start and the fallback of `fit_background_gamma`.
-bool fit_gamma_mom(const vec<double>& sample_v, gamma_fit_t& fit, size_t min_samples);
-
-// Hurdle fit of a sorted background sample: the spike at the floor plus a gamma above it, fitted
-// by ML from the moment start. False when fewer than `min_samples` windows sit above the spike or
-// the continuous part is degenerate.
-bool fit_background_gamma(const vec<double>& sample_v, gamma_fit_t& fit, size_t min_samples, double d_floor = nanx());
-
 // A threshold that was asked for and not placed: the quantile that fell out of range (or the
 // user's distance), the level pi that asked for it (NaN under --thresholds), its tail, and why.
 struct lane_drop_t
@@ -149,7 +102,7 @@ struct threshold_t
 struct level_result_t
 {
   vec<threshold_t> thresholds_v;
-  gamma_fit_t fit;
+  gamma_cfg_t gamma_cfg;
   vec<lane_drop_t> drops_v;
   str skip;
 };
@@ -162,15 +115,12 @@ struct level_result_t
 level_result_t
 level_thresholds(const vec<double>& sample_v, const vec<double>& levels_v, size_t min_samples, double d_floor = nanx());
 
-// Two-sided p-value from the same fitted distribution that places the level thresholds.
-double gamma_pvalue(double d, const gamma_fit_t& fit);
-
 // What the sampled windows say about one reference: the null sample, the hurdle fit and the
 // thresholds placed from it. Filled once per reference, then read-only during the scan.
 struct background_t
 {
   vec<double> null_v; // sampled background distances, sorted
-  gamma_fit_t gamma_fit;
+  gamma_cfg_t gamma_cfg;
   vec<threshold_t> thresholds_v; // sorted by distance, in lane order
   double d_null = nanx();        // median of the null sample (the background for delta and p_interval)
   double d_min = nanx();         // smallest null window (the d_min output column)
@@ -179,6 +129,20 @@ struct background_t
   double d_floor = nanx();
   // MLE of the weakest detectable window: one hit at `hdist_th`, the rest misses.
   double d_ceiling = nanx();
+};
+
+struct record_t
+{
+  size_t bix;        // batch index of the source query
+  interval_t seq_iv; // 1-based inclusive coordinates on query
+  size_t th_ix;      // Index of the threshold lane that claimed the interval
+  bool is_rc;
+  char strand;                // Strand symbol relative to the closer strand of the query
+  double d;                   // Interval MLE, NaN without hits
+  double d_seq;               // Whole-query MLE on this strand
+  double p_interval = nanx(); // chi-square p-value of the interval vs the sampled null center
+  double q_interval = nanx(); // BH-adjusted p_interval, per strand
+  double p_gamma = nanx();    // two-sided p-value from the fitted hurdle gamma
 };
 
 // Per-reference detection pass: null, thresholds, scan, intervals, significance.

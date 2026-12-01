@@ -3,7 +3,6 @@
 #include "utils.hpp"
 #include "msg.hpp"
 #include "random.hpp"
-#include "records.hpp"
 #include "scan.hpp"
 #include "windows.hpp"
 
@@ -12,10 +11,36 @@
 #include <exception>
 #include <limits>
 #include <optional>
-#include <boost/math/distributions/gamma.hpp>
 #include <sys/mman.h>
 
 namespace {
+  constexpr size_t min_fit_windows = 50;
+  constexpr size_t warn_fit_windows = 100;
+  constexpr uint64_t sample_size_reqf = 10;
+  constexpr uint64_t min_sample_size = 100;
+
+  // Per-strand Benjamini-Hochberg adjustment of the interval-level p-values.
+  void benjamini_hochberg_intervals(vec<record_t>& records_v)
+  {
+    for (bool is_rc : {false, true}) {
+      vec<size_t> idx_v;
+      for (size_t i = 0; i < records_v.size(); ++i)
+        if (records_v[i].is_rc == is_rc && std::isfinite(records_v[i].p_interval)) idx_v.push_back(i);
+      if (idx_v.empty()) continue;
+
+      std::sort(
+        idx_v.begin(), idx_v.end(), [&](size_t a, size_t b) { return records_v[a].p_interval < records_v[b].p_interval; });
+
+      const double m = static_cast<double>(idx_v.size());
+      double q_min = 1.0;
+      for (size_t i = idx_v.size(); i-- > 0;) {
+        record_t& r = records_v[idx_v[i]];
+        q_min = std::min(q_min, std::min(1.0, r.p_interval * m / static_cast<double>(i + 1)));
+        r.q_interval = q_min;
+      }
+    }
+  }
+
   vec<double> sorted_unique(vec<double> v)
   {
     std::sort(v.begin(), v.end());
@@ -59,94 +84,6 @@ namespace {
   }
 }
 
-bool fit_gamma_mom(const vec<double>& sample_v, gamma_fit_t& fit, size_t min_samples)
-{
-  fit = {};
-  if (sample_v.size() < min_samples) return false;
-
-  const double n = static_cast<double>(sample_v.size());
-  double mean = 0.0;
-  for (const double x : sample_v)
-    mean += x;
-  mean /= n;
-  if (!(mean > 0.0)) return false;
-
-  double var = 0.0;
-  for (const double x : sample_v) {
-    const double dx = x - mean;
-    var += dx * dx;
-  }
-  var /= n - 1.0;
-  if (!(var > 0.0)) return false;
-
-  fit.shape = (mean * mean) / var;
-  fit.scale = var / mean;
-  return std::isfinite(fit.shape) && std::isfinite(fit.scale) && fit.shape > 0.0 && fit.scale > 0.0;
-}
-
-namespace {
-  struct gamma_suff_t
-  {
-    double n = 0.0;
-    double sum = 0.0;
-    double sum_log = 0.0;
-  };
-
-  gamma_suff_t gamma_suff(const vec<double>& v)
-  {
-    gamma_suff_t s;
-    s.n = static_cast<double>(v.size());
-    for (const double x : v) {
-      s.sum += x;
-      s.sum_log += std::log(x);
-    }
-    return s;
-  }
-
-  double gamma_loglik(const gamma_suff_t& s, double shape, double scale)
-  {
-    if (!(shape > 0.0) || !(scale > 0.0)) return ninf();
-    return ((shape - 1.0) * s.sum_log) - (s.sum / scale) - (s.n * (std::lgamma(shape) + (shape * std::log(scale))));
-  }
-
-  // Shape that maximises the gamma likelihood at the profile scale mean/shape. The MLE equation
-  // log(shape) - digamma(shape) = log(mean) - mean(log x) has a monotone left side, so bisection
-  // settles it; a non-positive right side has no interior solution and is reported as NaN.
-  double gamma_ml_shape(const gamma_suff_t& s)
-  {
-    const double k = std::log(s.sum / s.n) - (s.sum_log / s.n);
-    if (!(k > 0.0) || !std::isfinite(k)) return nanx();
-    double lo = 1e-3;
-    double hi = 1e6;
-    for (int it = 0; it < 60; ++it) {
-      const double mid = std::sqrt(lo * hi);
-      if ((std::log(mid) - boost::math::digamma(mid)) > k)
-        lo = mid;
-      else
-        hi = mid;
-    }
-    return std::sqrt(lo * hi);
-  }
-
-  // Hurdle quantile: the spike below `p0`, the fitted gamma above it. A fit without a spike - every
-  // hand-built or degenerate case - is the plain gamma.
-  double hurdle_quantile(const gamma_fit_t& fit, double p)
-  {
-    if (fit.p0 > 0.0 && !(p > fit.p0)) return fit.d_floor;
-    const boost::math::gamma_distribution<double> gamma(fit.shape, fit.scale);
-    return boost::math::quantile(gamma, (p - fit.p0) / (1.0 - fit.p0));
-  }
-
-  // Hurdle CDF. Unlike a fit truncated to the admissible range it is a distribution over the whole
-  // distance domain, so it is the p-value scale as well as the threshold scale.
-  double hurdle_cdf(const gamma_fit_t& fit, double d)
-  {
-    if (fit.p0 > 0.0 && !(d > fit.d_floor)) return fit.p0;
-    const boost::math::gamma_distribution<double> gamma(fit.shape, fit.scale);
-    return fit.p0 + ((1.0 - fit.p0) * boost::math::cdf(gamma, d));
-  }
-} // namespace
-
 level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& levels_v, size_t min_samples, double d_floor)
 {
   level_result_t result;
@@ -155,16 +92,16 @@ level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& 
     return result;
   }
 
-  gamma_fit_t& fit = result.fit;
-  if (!fit_background_gamma(sample_v, fit, min_samples, d_floor)) {
+  gamma_cfg_t& cfg = result.gamma_cfg;
+  if (!fit_gamma_ml(sample_v, cfg, min_samples, d_floor)) {
     const size_t n_above =
-      sample_v.size() - static_cast<size_t>(std::llround(fit.p0 * static_cast<double>(sample_v.size())));
+      sample_v.size() - static_cast<size_t>(std::llround(cfg.p0 * static_cast<double>(sample_v.size())));
     result.skip = n_above < min_samples ? concat_msg("background fit rejected: ",
                                                      n_above,
                                                      " windows above the floor, at least ",
                                                      min_samples,
                                                      " needed (p0=",
-                                                     fit.p0,
+                                                     cfg.p0,
                                                      ")")
                                         : str("background fit rejected: degenerate distribution above the floor");
     return result;
@@ -175,20 +112,20 @@ level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& 
   // Gamma tails can extend beyond the distance model's domain. Such thresholds cannot be exceeded
   // by a valid estimate, and evaluating derivatives there can create false calls.
   auto place = [&](double pi, bool low) {
-    if (low && fit.p0 > 0.0 && !(pi > fit.p0)) {
-      result.drops_v.push_back({fit.d_floor, pi, low, concat_msg("floor mass p0=", fit.p0, " >= pi")});
+    if (low && cfg.p0 > 0.0 && !(pi > cfg.p0)) {
+      result.drops_v.push_back({cfg.d_floor, pi, low, concat_msg("floor mass p0=", cfg.p0, " >= pi")});
       return true;
     }
     double t = nanx();
     try {
-      t = hurdle_quantile(fit, low ? pi : 1.0 - pi);
+      t = gamma_quantile(cfg, low ? pi : 1.0 - pi);
     } catch (const std::exception&) {
       return false;
     }
     if (!std::isfinite(t)) return false;
     if (!is_valid_distance(t)) {
       result.drops_v.push_back({t, pi, low, "outside the distance domain"});
-    } else if (!(t > fit.d_floor * (1.0 + 1e-12))) {
+    } else if (!(t > cfg.d_floor * (1.0 + 1e-12))) {
       result.drops_v.push_back({t, pi, low, "at or below the estimable floor"});
     } else {
       thresholds_v.push_back({t, pi});
@@ -210,59 +147,6 @@ level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& 
   thresholds_v.erase(std::unique(thresholds_v.begin(), thresholds_v.end(), same_distance), thresholds_v.end());
   if (thresholds_v.empty()) result.skip = "no threshold lies inside the estimable range";
   return result;
-}
-
-double gamma_pvalue(double d, const gamma_fit_t& fit)
-{
-  if (!is_valid_distance(d) || !(fit.shape > 0.0) || !(fit.scale > 0.0)) return nanx();
-  if (!std::isfinite(fit.shape) || !std::isfinite(fit.scale)) return nanx();
-
-  double cdf = nanx();
-  try {
-    cdf = hurdle_cdf(fit, d);
-  } catch (const std::exception&) {
-    return nanx();
-  }
-  if (!std::isfinite(cdf)) return nanx();
-
-  return std::clamp(2.0 * std::min(cdf, 1.0 - cdf), 0.0, 1.0);
-}
-
-bool fit_background_gamma(const vec<double>& sample_v, gamma_fit_t& fit, size_t min_samples, double d_floor)
-{
-  fit = {};
-  if (sample_v.empty()) return false;
-
-  // sample_v is sorted, and windows whose histogram repeats get an identical MLE, so the floor is
-  // an exact point mass and `p0` counts it rather than modelling it with a continuous density - the
-  // reason a bare gamma fit degenerates on a floored pool. Only the windows above the spike carry
-  // the gamma, so `min_samples` counts those.
-  fit.d_floor = std::isfinite(d_floor) ? d_floor : sample_v.front();
-  const double floor_tol = 1e-12 * std::max(1.0, std::abs(fit.d_floor));
-  const size_t n_at =
-    static_cast<size_t>(std::upper_bound(sample_v.begin(), sample_v.end(), fit.d_floor + floor_tol) - sample_v.begin());
-  fit.p0 = static_cast<double>(n_at) / static_cast<double>(sample_v.size());
-  const size_t n_above = sample_v.size() - n_at;
-  if (n_above < min_samples) return false;
-
-  const vec<double> cont(sample_v.begin() + static_cast<std::ptrdiff_t>(n_at), sample_v.end());
-  gamma_fit_t mom;
-  if (!fit_gamma_mom(cont, mom, min_samples)) return false;
-  fit.shape = mom.shape;
-  fit.scale = mom.scale;
-
-  // ML, keeping the moment fit unless the likelihood improves on it.
-  const gamma_suff_t suff = gamma_suff(cont);
-  const double shape_ml = gamma_ml_shape(suff);
-  if (std::isfinite(shape_ml)) {
-    const double scale_ml = (suff.sum / suff.n) / shape_ml;
-    if (gamma_loglik(suff, shape_ml, scale_ml) > gamma_loglik(suff, mom.shape, mom.scale)) {
-      fit.shape = shape_ml;
-      fit.scale = scale_ml;
-      fit.via_ml = true;
-    }
-  }
-  return std::isfinite(fit.shape) && std::isfinite(fit.scale) && fit.shape > 0.0 && fit.scale > 0.0;
 }
 
 IntMap::IntMap(const map_opts& opts, const Sketch& sketch, const vec<qseq_t>& batch_v)
@@ -292,7 +176,7 @@ void IntMap::build_null(ThreadPool& pool, const vec<double>& spurious_f_v)
   bg.d_min = bg.null_v.front();
   bg.d_max = bg.null_v.back();
   const LLH<double> probe = make_llhf(sketch, opts.hdist_th, spurious_f_v);
-  const uint64_t n_winmers = get_nwinmers(opts.tau, opts.bin_shift);
+  const uint64_t n_winmers = tau_in_bins(opts.tau, opts.bin_shift);
   bg.d_floor = min_estimable_distance(probe, n_winmers);
   bg.d_ceiling = max_estimable_distance(probe, n_winmers);
 }
@@ -332,7 +216,7 @@ bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
     bg.thresholds_v.clear();
     for (double distance : sorted_unique(opts.thresholds_v))
       bg.thresholds_v.push_back({distance});
-    (void)fit_background_gamma(bg.null_v, bg.gamma_fit, min_samples, bg.d_floor);
+    (void)fit_gamma_ml(bg.null_v, bg.gamma_cfg, min_samples, bg.d_floor);
   } else {
     auto result = level_thresholds(bg.null_v, opts.levels_v, min_samples, bg.d_floor);
     drops_v = std::move(result.drops_v);
@@ -343,12 +227,12 @@ bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
       return false;
     }
     bg.thresholds_v = std::move(result.thresholds_v);
-    bg.gamma_fit = result.fit;
+    bg.gamma_cfg = result.gamma_cfg;
   }
   warn_unresolvable_lanes(rname);
-  if (std::isfinite(bg.gamma_fit.shape)) {
+  if (std::isfinite(bg.gamma_cfg.shape)) {
     const size_t n_above =
-      bg.null_v.size() - static_cast<size_t>(std::llround(bg.gamma_fit.p0 * static_cast<double>(bg.null_v.size())));
+      bg.null_v.size() - static_cast<size_t>(std::llround(bg.gamma_cfg.p0 * static_cast<double>(bg.null_v.size())));
     if (n_above < warn_fit_windows)
       warn_msg(rname,
                ": background fit rests on only ",
@@ -478,7 +362,7 @@ void IntMap::score_intervals(ext_t& ext,
 
     const interval_t coords = bins_to_coord(candidate.bins, opts.bin_shift, enmers, k);
     records_v.push_back(
-      {bix, coords, candidate.lane, is_rc, strand, d, d_seq, p_interval, nanx(), gamma_pvalue(d, bg.gamma_fit)});
+      {bix, coords, candidate.lane, is_rc, strand, d, d_seq, p_interval, nanx(), gamma_pvalue(d, bg.gamma_cfg)});
   }
 }
 
@@ -536,17 +420,17 @@ void IntMap::report_null(const str& rname) const
            bg.d_floor,
            " d_ceiling=",
            bg.d_ceiling);
-  if (std::isfinite(bg.gamma_fit.shape)) {
+  if (std::isfinite(bg.gamma_cfg.shape)) {
     info_msg("[",
              rname,
              "] hurdle gamma: shape=",
-             bg.gamma_fit.shape,
+             bg.gamma_cfg.shape,
              " scale=",
-             bg.gamma_fit.scale,
+             bg.gamma_cfg.scale,
              " p0=",
-             bg.gamma_fit.p0,
+             bg.gamma_cfg.p0,
              " (",
-             bg.gamma_fit.via_ml ? "ml" : "mom",
+             bg.gamma_cfg.via_ml ? "ml" : "mom",
              ")");
   } else {
     // Only reachable with --thresholds; the levels path skips the reference when the fit fails.
@@ -607,7 +491,7 @@ BackgroundSampler::BackgroundSampler(const Sketch& sketch,
   , hdist_th(hdist_th)
   , tau(tau)
   , bin_shift(bin_shift)
-  , nwinmers(get_nwinmers(tau, bin_shift))
+  , nwinmers(tau_in_bins(tau, bin_shift))
   , llhf(make_llhf(sketch, hdist_th, spurious_f_v))
 {
   sketch_canonical = sketch.is_canonical();

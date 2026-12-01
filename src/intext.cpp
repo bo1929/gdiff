@@ -99,36 +99,75 @@ void IntExt<T>::skip_mer(uint64_t i)
 }
 
 template<typename T>
-double IntExt<T>::prepare(std::optional<double> d_seq)
+double IntExt<T>::finalize(std::optional<double> d0)
 {
   assert(!ready);
   hist.prefix_sum();
-  if (!d_seq) {
+  if (!d0) {
     const auto t = hist.counts({0, nbins});
-    d_seq = llhf.mle(t.hist.data(), t.u);
+    d0 = llhf.mle(t.hist.data(), t.u);
   }
-  orient_lanes(*d_seq);
-  const auto first = skip_v.cbegin();
-  const auto last = skip_v.cend();
-  for (auto a = std::find(first, last, false); a != last;) {
-    const auto b = std::find(a, last, true);
-    segments_v.emplace_back(static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first));
-    a = std::find(b, last, false);
+  segments_v.clear();
+  if (skip_v.empty()) {
+    if (nbins > 0) segments_v.push_back({0, nbins});
+  } else {
+    const auto first = skip_v.cbegin();
+    const auto last = skip_v.cend();
+    for (auto a = std::find(first, last, false); a != last;) {
+      const auto b = std::find(a, last, true);
+      segments_v.emplace_back(static_cast<uint64_t>(a - first), static_cast<uint64_t>(b - first));
+      a = std::find(b, last, false);
+    }
   }
   selected_lane.reset();
   ready = true;
-  return *d_seq;
+  return *d0;
 }
 
 template<typename T>
-void IntExt<T>::orient_lanes(double d_seq)
+double IntExt<T>::prepare(std::optional<double> d0)
+{
+  const double d = finalize(d0);
+  orient_lanes(d);
+  return d;
+}
+
+template<typename T>
+void IntExt<T>::bind(double threshold, double d0)
+{
+  assert(ready);
+  assert(is_valid_distance(threshold));
+  assert(is_valid_distance(d0));
+  if constexpr (std::is_same_v<T, double>) {
+    side_v[0] = is_high_side(threshold, d0);
+    const double sign = side_v[0] ? -1.0 : 1.0;
+    double fdc[1 + hdist_bound + 1];
+    double sdc[1 + hdist_bound + 1];
+    llhf.fill_derivatives(threshold, fdc, sdc);
+    for (uint32_t hd = 0; hd < width; ++hd) {
+      fdc_v[0][hd] = sign * fdc[hd];
+      sdc_v[0][hd] = sdc[hd];
+    }
+    fdc_v[0][width] = sign * fdc[width];
+    sdc_v[0][width] = sdc[width];
+    intervals_v.clear();
+    selected_lane.reset();
+  } else {
+    (void)threshold;
+    (void)d0;
+    assert(false);
+  }
+}
+
+template<typename T>
+void IntExt<T>::orient_lanes(double d0)
 {
   const T thresholds = llhf.get_extrema();
-  const bool has_distance = is_valid_distance(d_seq);
+  const bool has_distance = is_valid_distance(d0);
   thrank_v.resize(nact);
   std::iota(thrank_v.begin(), thrank_v.end(), size_t(0));
   for (size_t ix = 0; ix < nact; ++ix)
-    side_v[ix] = is_high_side(lane_at(thresholds, ix), d_seq);
+    side_v[ix] = is_high_side(lane_at(thresholds, ix), d0);
 
   if constexpr (!std::is_same_v<T, double>) {
     // Within each side the most extreme threshold gets the first chance to claim a region.

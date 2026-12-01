@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "bgamma.hpp"
 #include "dist.hpp"
 #include "map.hpp"
 #include <algorithm>
@@ -9,25 +10,25 @@
 TEST_SUITE("gamma significance") {
 
 TEST_CASE("gamma_pvalue reads the p-value off the fitted gamma") {
-  gamma_fit_t fit;
-  fit.shape = 4.0;
-  fit.scale = 0.02;
-  const boost::math::gamma_distribution<double> gamma(fit.shape, fit.scale);
+  gamma_cfg_t cfg;
+  cfg.shape = 4.0;
+  cfg.scale = 0.02;
+  const boost::math::gamma_distribution<double> gamma(cfg.shape, cfg.scale);
 
   const double median = boost::math::median(gamma);
-  CHECK(gamma_pvalue(median, fit) == doctest::Approx(1.0)); // the median sits in both tails
+  CHECK(gamma_pvalue(median, cfg) == doctest::Approx(1.0)); // the median sits in both tails
 
   // Both tails land on the same scale: an unusually similar record and an unusually divergent
   // one are scored alike.
   const double low = boost::math::quantile(gamma, 1e-4);
   const double high = boost::math::quantile(gamma, 1.0 - 1e-4);
-  CHECK(gamma_pvalue(low, fit) == doctest::Approx(2e-4).epsilon(0.02));
-  CHECK(gamma_pvalue(high, fit) == doctest::Approx(2e-4).epsilon(0.02));
+  CHECK(gamma_pvalue(low, cfg) == doctest::Approx(2e-4).epsilon(0.02));
+  CHECK(gamma_pvalue(high, cfg) == doctest::Approx(2e-4).epsilon(0.02));
 
   // No usable fit, or no distance: the row stays untested.
-  const gamma_fit_t no_fit;
-  CHECK(std::isnan(gamma_pvalue(0.1, no_fit)));
-  CHECK(std::isnan(gamma_pvalue(nanx(), fit)));
+  const gamma_cfg_t no_cfg;
+  CHECK(std::isnan(gamma_pvalue(0.1, no_cfg)));
+  CHECK(std::isnan(gamma_pvalue(nanx(), cfg)));
 }
 
 } // TEST_SUITE
@@ -35,13 +36,13 @@ TEST_CASE("gamma_pvalue reads the p-value off the fitted gamma") {
 TEST_SUITE("make_window_plan") {
 
 TEST_CASE("window span rounds up to whole bins") {
-  CHECK(get_nwinmers(500, 0) == 500);
-  CHECK(get_nwinmers(1, 0) == 1);
-  CHECK(get_nwinmers(10, 1) == 10);
-  CHECK(get_nwinmers(9, 1) == 10); // ceil(9 / 2) * 2
-  CHECK(get_nwinmers(5, 2) == 8);  // ceil(5 / 4) * 4
-  CHECK(get_nwinmers(0, 2) == 4);  // never shorter than one bin
-  CHECK(get_nwinmers(50, 2) == 52); // the bin_shift=2 case below, directly
+  CHECK(tau_in_bins(500, 0) == 500);
+  CHECK(tau_in_bins(1, 0) == 1);
+  CHECK(tau_in_bins(10, 1) == 10);
+  CHECK(tau_in_bins(9, 1) == 10); // ceil(9 / 2) * 2
+  CHECK(tau_in_bins(5, 2) == 8);  // ceil(5 / 4) * 4
+  CHECK(tau_in_bins(0, 2) == 4);  // never shorter than one bin
+  CHECK(tau_in_bins(50, 2) == 52); // the bin_shift=2 case below, directly
 }
 
 TEST_CASE("one global sample is split across sources, skipping short ones") {
@@ -162,25 +163,25 @@ TEST_CASE("method of moments recovers a known gamma") {
   for (size_t i = 0; i < n; ++i)
     sample.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / static_cast<double>(n)));
 
-  gamma_fit_t fit;
-  REQUIRE(fit_gamma_mom(sample, fit, 8));
-  CHECK(fit.shape == doctest::Approx(shape).epsilon(0.02));
-  CHECK(fit.scale == doctest::Approx(scale).epsilon(0.02));
+  gamma_cfg_t cfg;
+  REQUIRE(fit_gamma_mom(sample, cfg, 8));
+  CHECK(cfg.shape == doctest::Approx(shape).epsilon(0.02));
+  CHECK(cfg.scale == doctest::Approx(scale).epsilon(0.02));
 }
 
 TEST_CASE("a short sample fails") {
   const vec<double> sample{0.1, 0.2, 0.3};
-  gamma_fit_t fit;
-  CHECK_FALSE(fit_background_gamma(sample, fit, 8));
+  gamma_cfg_t cfg;
+  CHECK_FALSE(fit_gamma_ml(sample, cfg, 8));
 
   // The caller's minimum - a tenth of the pool - gates the gamma fit as well: twelve values
   // fit when ten are asked for, and do not when more are.
   vec<double> twelve;
   for (int i = 0; i < 12; ++i)
     twelve.push_back(0.02 + 0.02 * static_cast<double>(i));
-  CHECK(fit_background_gamma(twelve, fit, 10));
-  CHECK(std::isfinite(fit.shape));
-  CHECK_FALSE(fit_background_gamma(twelve, fit, 20));
+  CHECK(fit_gamma_ml(twelve, cfg, 10));
+  CHECK(std::isfinite(cfg.shape));
+  CHECK_FALSE(fit_gamma_ml(twelve, cfg, 20));
 }
 
 TEST_CASE("the fit carries the floor spike separately and keeps the gamma on the rest") {
@@ -200,20 +201,20 @@ TEST_CASE("the fit carries the floor spike separately and keeps the gamma on the
     pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / static_cast<double>(n - n_floor)));
   std::sort(pool.begin(), pool.end());
 
-  gamma_fit_t bare;
-  REQUIRE(fit_gamma_mom(pool, bare, 8));
-  CHECK(bare.shape < 1.5); // the spike drags the moment fit down
+  gamma_cfg_t bare_cfg;
+  REQUIRE(fit_gamma_mom(pool, bare_cfg, 8));
+  CHECK(bare_cfg.shape < 1.5); // the spike drags the moment fit down
 
-  gamma_fit_t fit;
-  REQUIRE(fit_background_gamma(pool, fit, 8));
-  CHECK(fit.p0 == doctest::Approx(0.2).epsilon(0.02));
-  CHECK(fit.d_floor == doctest::Approx(floor_d));
-  CHECK(fit.shape == doctest::Approx(shape).epsilon(0.05));
-  CHECK(fit.via_ml);
+  gamma_cfg_t cfg;
+  REQUIRE(fit_gamma_ml(pool, cfg, 8));
+  CHECK(cfg.p0 == doctest::Approx(0.2).epsilon(0.02));
+  CHECK(cfg.d_floor == doctest::Approx(floor_d));
+  CHECK(cfg.shape == doctest::Approx(shape).epsilon(0.05));
+  CHECK(cfg.via_ml);
 
   // The hurdle is a distribution over the whole domain, so it also scores records: one at the floor
   // sits in the spike's mass.
-  CHECK(gamma_pvalue(floor_d, fit) == doctest::Approx(2.0 * fit.p0).epsilon(0.02));
+  CHECK(gamma_pvalue(floor_d, cfg) == doctest::Approx(2.0 * cfg.p0).epsilon(0.02));
 }
 
 TEST_CASE("the hurdle anchors at the physical floor when the sample minimum is above it")
@@ -222,11 +223,11 @@ TEST_CASE("the hurdle anchors at the physical floor when the sample minimum is a
   vec<double> sample;
   for (int i = 0; i < 500; ++i)
     sample.push_back(floor_d + 0.001 + 0.0001 * static_cast<double>(i));
-  gamma_fit_t fit;
-  REQUIRE(fit_background_gamma(sample, fit, 10, floor_d));
-  CHECK(fit.d_floor == doctest::Approx(floor_d));
-  CHECK(fit.p0 == doctest::Approx(0.0));
-  CHECK(fit.shape > 0.0);
+  gamma_cfg_t cfg;
+  REQUIRE(fit_gamma_ml(sample, cfg, 10, floor_d));
+  CHECK(cfg.d_floor == doctest::Approx(floor_d));
+  CHECK(cfg.p0 == doctest::Approx(0.0));
+  CHECK(cfg.shape > 0.0);
 
   const auto result = level_thresholds(sample, {0.1}, 10, floor_d);
   REQUIRE(result.skip.empty());
@@ -243,7 +244,7 @@ TEST_CASE("map skips gamma thresholds outside the distance model domain")
   const vec<double> levels{0.01, 0.001, 0.0001};
   const auto result = level_thresholds(pool, levels, 10, 1e-9);
   REQUIRE(result.skip.empty());
-  const boost::math::gamma_distribution<double> model(result.fit.shape, result.fit.scale);
+  const boost::math::gamma_distribution<double> model(result.gamma_cfg.shape, result.gamma_cfg.scale);
   REQUIRE(boost::math::quantile(model, 1.0 - levels.back()) > UB);
   REQUIRE(!result.thresholds_v.empty());
   for (const auto& threshold : result.thresholds_v) {
@@ -288,7 +289,7 @@ TEST_CASE("a level is the tail probability on each side, undivided")
   REQUIRE(result.skip.empty());
   const auto& thresholds = result.thresholds_v;
   REQUIRE(thresholds.size() == 2);
-  const boost::math::gamma_distribution<double> model(result.fit.shape, result.fit.scale);
+  const boost::math::gamma_distribution<double> model(result.gamma_cfg.shape, result.gamma_cfg.scale);
   CHECK(thresholds[0].distance == doctest::Approx(boost::math::quantile(model, 0.05)));
   CHECK(thresholds[1].distance == doctest::Approx(boost::math::quantile(model, 0.95)));
   CHECK(thresholds[0].pi == doctest::Approx(0.05));

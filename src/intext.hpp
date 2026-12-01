@@ -48,7 +48,10 @@ public:
     hist.add(hdist, i);
   }
   void skip_mer(uint64_t i);
-  double prepare(std::optional<double> d_seq = std::nullopt);
+  double finalize(std::optional<double> d0 = std::nullopt);
+  double prepare(std::optional<double> d0 = std::nullopt);
+  void bind(double threshold, double d0);
+  const vec<interval_t>& segments() const { return segments_v; }
   // Clear between lanes. Extraction can append results from multiple gaps in the current lane.
   void clear_intervals() { intervals_v.clear(); }
   void extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix = 0);
@@ -74,7 +77,7 @@ private:
       sum += static_cast<double>(row[hd]) * coef[hd];
     return sum;
   }
-  void orient_lanes(double d_seq);
+  void orient_lanes(double d0);
   void select_lane(size_t ix);
   void extract_maximal(uint64_t tau_eff, interval_t bins, interval_t segment);
 
@@ -95,7 +98,7 @@ private:
   arr<bool, WIDTH> side_v{};
   vec<interval_t> intervals_v;
   vec<bool> skip_v;           // lazily allocated per-bin breaks for ambiguous k-mers
-  vec<interval_t> segments_v; // ranges between breaks, only used when skip_v is present
+  vec<interval_t> segments_v; // maximal runs of bins without a break
 };
 
 #endif

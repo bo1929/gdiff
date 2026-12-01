@@ -6,7 +6,6 @@
 #include <sys/mman.h>
 
 #include "utils.hpp"
-#include "records.hpp"
 #include "distance.hpp"
 #include "llh.hpp"
 #include "sketch.hpp"

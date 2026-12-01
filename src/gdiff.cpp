@@ -1,4 +1,5 @@
 #include "utils.hpp"
+#include "detect.hpp"
 #include "dist.hpp"
 #include "info.hpp"
 #include "map.hpp"
@@ -38,9 +39,10 @@ static int run(int argc, char** argv)
   app.callback([&]() { init_thread_rng(0); });
 
   auto& sc_sketch = *app.add_subcommand("sketch", "Create sketches from FASTA/FASTQ files");
-  auto& sc_dist = *app.add_subcommand("dist", "Summarize MLE distances between sketches");
-  auto& sc_roll = *app.add_subcommand("roll", "Roll a window over queries and report per-window MLE distances");
+  auto& sc_dist = *app.add_subcommand("dist", "Summarize pairwise sequences distances");
+  auto& sc_roll = *app.add_subcommand("roll", "Roll a window over queries and estimate per-window distances");
   auto& sc_map = *app.add_subcommand("map", "Map queries and extract distance-based patterns");
+  auto& sc_detect = *app.add_subcommand("detect", "Detect regions that deviate from the background distance");
   auto& sc_info = *app.add_subcommand("info", "Show metadata for all sketches in a container");
   auto& sc_merge = *app.add_subcommand("merge", "Merge containers into a joint one");
   // A debugging aid for plots (see test/trace/), not part of the documented interface: hidden from --help.
@@ -49,6 +51,7 @@ static int run(int argc, char** argv)
 
   SketchSC gdiff_sketch(sc_sketch);
   MapSC gdiff_map(sc_map);
+  DetectSC gdiff_detect(sc_detect);
   DistSC gdiff_dist(sc_dist);
   MergeSC gdiff_merge(sc_merge);
   InfoSC gdiff_info(sc_info);
@@ -96,6 +99,7 @@ static int run(int argc, char** argv)
   }
 
   if (sc_map.parsed()) get_running_time([&]() { gdiff_map.map(); });
+  if (sc_detect.parsed()) get_running_time([&]() { gdiff_detect.detect(); });
   if (sc_dist.parsed()) get_running_time([&]() { gdiff_dist.dist(); });
   if (sc_info.parsed()) gdiff_info.info();
   if (sc_roll.parsed()) get_running_time([&]() { gdiff_roll.roll(); });

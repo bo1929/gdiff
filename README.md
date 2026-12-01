@@ -104,12 +104,3 @@ gdiff map query.fasta reference.gds -l 500 --thresholds 0.02 0.3 -o intervals.ts
 Each cutoff becomes one lane, up to eight. `--thresholds` excludes `--levels`. gdiff still samples the background for `d_null` and the p-value columns, and reports `nan` for `pi`. Cutoffs must lie strictly between `1e-7` and `0.4999999`. gdiff warns when a cutoff is at or below the estimable floor or above `d_ceiling`.
 
 On each side, the most extreme level claims intervals first; later levels search the remaining gaps. Use `--independent-levels` to enumerate each level separately, allowing overlapping calls. A container with multiple references produces results for each reference.
-
-### Inspect or merge sketches
-
-```bash
-gdiff info reference.gds
-gdiff merge ref_A.gds ref_B.gds -o combined.gds
-```
-
-`info` reports sketch parameters and stored window counts. `merge` requires compatible configurations, including the same bucket layout and `--keep-seq` setting. With one input, it copies the container. `sketch`, `merge`, and `info` also accept their original `-i` forms.

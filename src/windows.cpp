@@ -11,7 +11,7 @@ window_plan_t make_window_plan(const vec<uint64_t>& len_v,
                                std::mt19937& rng)
 {
   const uint64_t bin_size = uint64_t(1) << bin_shift;
-  const uint64_t nwinmers = get_nwinmers(tau, bin_shift);
+  const uint64_t nwinmers = tau_in_bins(tau, bin_shift);
   const uint64_t xtau = nwinmers + k - 1;
 
   // Cumulative eligible positions, so one global draw can be split back per source.
