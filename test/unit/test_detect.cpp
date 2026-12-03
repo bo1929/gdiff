@@ -231,7 +231,7 @@ TEST_SUITE("window model")
 
   TEST_CASE("tails are one sided around each hurdle and a rejected fit stays unavailable")
   {
-    tail_t model;
+    bmodel_t model;
     vec<double> sample_v;
     for (int i = 0; i < 20; ++i)
       sample_v.push_back(0.01);
@@ -256,7 +256,7 @@ TEST_SUITE("window model")
     CHECK(upper < 0.5);
     CHECK(std::isnan(model.tail(false, nanx())));
 
-    tail_t rejected;
+    bmodel_t rejected;
     rejected.fit({0.2, 0.3}, 0.01, 0.35, 50);
     CHECK_FALSE(rejected.ok);
     CHECK(std::isnan(rejected.tail(false, 0.2)));
