@@ -612,6 +612,15 @@ while read -r name; do
 done < genome_names.txt
 echo "PASS: packed query equivalence"
 
+"$GDIFF" detect -t 1 $DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/merged.gs" \
+  -o "$WORK/wave_t1.tsv" >/dev/null 2>&1 || fail "detect wave with -t 1 failed"
+"$GDIFF" detect -t 2 $DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/merged.gs" \
+  -o "$WORK/wave_t2.tsv" >/dev/null 2>&1 || fail "detect wave with -t 2 failed"
+strip_comments "$WORK/wave_t1.tsv" > "$WORK/wave_t1.data"
+strip_comments "$WORK/wave_t2.tsv" > "$WORK/wave_t2.data"
+cmp -s "$WORK/wave_t1.data" "$WORK/wave_t2.data" || fail "detect wave changed output with thread count"
+echo "PASS: ref x contig wave determinism"
+
 # -- Summary -------------------------------------------------------------------
 echo ""
 if [ "$FAIL" -ne 0 ] || [ "$ENUM_FAIL" -ne 0 ] || [ "$CONT_FAIL" -ne 0 ]; then

@@ -745,7 +745,18 @@ void DetectSC::detect()
 
   ThreadPool pool(std::max(1u, num_threads));
 
-  info_msg("Detecting ", query_path, " against ", file.size(), " sketch(es) with ", pool.size(), " thread(s)");
+  const uint64_t ncontigs = packed_v.size();
+  const uint64_t wave_refs = ncontigs == 0 ? 1 : std::max<uint64_t>(1, (uint64_t(pool.size()) + ncontigs - 1) / ncontigs);
+  const uint32_t batch_size = static_cast<uint32_t>(std::min<uint64_t>(wave_refs, file.size()));
+
+  info_msg("Detecting ",
+           query_path,
+           " against ",
+           file.size(),
+           " sketch(es) with ",
+           pool.size(),
+           " thread(s), reference batch ",
+           batch_size);
   open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
   set_precision(os, 5);
@@ -753,13 +764,24 @@ void DetectSC::detect()
   write_header(os, canonical);
 
   uint64_t ndetection = 0;
-  for (uint32_t ri = 0; ri < file.size(); ++ri) {
-    reference_t ref = load_reference(file, ri, params, tau_bins);
-    warn_unreachable_thresholds(ref, params);
+  for (uint32_t r0 = 0; r0 < file.size(); r0 += batch_size) {
+    const uint32_t r1 = std::min<uint32_t>(file.size(), r0 + batch_size);
+    const uint32_t batch_n = r1 - r0;
 
-    vec<contig_result_t> results_v(packed_v.size());
-    pool.parallel_for(packed_v.size(), 1, [&](uint64_t qix) {
+    vec<reference_t> refs_v;
+    refs_v.reserve(batch_n);
+    for (uint32_t ri = r0; ri < r1; ++ri) {
+      refs_v.push_back(load_reference(file, ri, params, tau_bins));
+      warn_unreachable_thresholds(refs_v.back(), params);
+    }
+
+    vec<contig_result_t> results_v(uint64_t(batch_n) * ncontigs);
+    pool.parallel_for(results_v.size(), 1, [&](uint64_t task) {
+      const uint64_t r = task / ncontigs;
+      const uint64_t qix = task % ncontigs;
+      reference_t& ref = refs_v[r];
       const packed_seq_t& p = packed_v[qix];
+
       query_scan_t scan = [&]() {
         if (ascii_query) {
           vec<char> ascii(p.len);
@@ -769,7 +791,7 @@ void DetectSC::detect()
         return scan_query_packed(ref.sketch, ref.llh, p, params);
       }();
 
-      contig_result_t& result = results_v[qix];
+      contig_result_t& result = results_v[task];
       const uint64_t max_end_bin = p.enmers >> params.bin_shift;
       const vec<uint64_t> bins_v = sample_windows(scan.fw, max_end_bin, tau_eff, step_bins, phases_v[qix]);
       record_values(result.fw, scan.rc ? &result.rc : nullptr, ref.llh, scan, bins_v, tau_eff);
@@ -784,16 +806,20 @@ void DetectSC::detect()
       result.seq = {qix, scan.d_fw, scan.d_rc};
     });
 
-    for (const contig_result_t& result : results_v) {
-      ref.values_fw.merge(result.fw);
-      if (!canonical) ref.values_rc.merge(result.rc);
-      ref.detections_v.insert(ref.detections_v.end(), result.detections_v.begin(), result.detections_v.end());
-      ref.seq_scans_v.push_back(result.seq);
-    }
-    ndetection += write_reference(os, ref, queries_v, canonical, k, params);
+    for (uint32_t r = 0; r < batch_n; ++r) {
+      reference_t& ref = refs_v[r];
+      for (uint64_t qix = 0; qix < ncontigs; ++qix) {
+        const contig_result_t& result = results_v[uint64_t(r) * ncontigs + qix];
+        ref.values_fw.merge(result.fw);
+        if (!canonical) ref.values_rc.merge(result.rc);
+        ref.detections_v.insert(ref.detections_v.end(), result.detections_v.begin(), result.detections_v.end());
+        ref.seq_scans_v.push_back(result.seq);
+      }
+      ndetection += write_reference(os, ref, queries_v, canonical, k, params);
 
-    const scentry& e = file.get_entry(ri);
-    file.advise(e.buckets_offset, e.buckets_len, MADV_DONTNEED);
+      const scentry& e = file.get_entry(r0 + r);
+      file.advise(e.buckets_offset, e.buckets_len, MADV_DONTNEED);
+    }
   }
 
   if (nskip > 0) info_msg("Skipped ", nskip, " query sequence(s) unsuitable for -l ", params.tau);
