@@ -214,7 +214,7 @@ profile_t obtain_profile(const Sketch& query, const Sketch& reference, uint32_t 
   profile.d_median = linear_quantile(d_v, 0.5);
   profile.d_mean = mean_of(d_v);
   profile.d_highest = max_of(d_v);
-  profile.n_valid = d_v.size();
+  profile.nvalid = d_v.size();
   return profile;
 }
 
@@ -235,7 +235,7 @@ namespace {
     std::sort(ab_v.begin(), ab_v.end(), order_finite_first);
     std::sort(ba_v.begin(), ba_v.end(), order_finite_first);
 
-    uint64_t n_na = 0;
+    uint64_t nna = 0;
     const size_t nranks = std::max(ab_v.size(), ba_v.size());
     vec<mle_t> mle_v;
     mle_v.reserve(nranks);
@@ -249,10 +249,10 @@ namespace {
       } else if (has_ba) {
         mle_v.push_back(ba_v[i]);
       } else {
-        ++n_na;
+        ++nna;
       }
     }
-    return {std::move(mle_v), n_na};
+    return {std::move(mle_v), nna};
   }
 
 } // namespace
@@ -260,19 +260,19 @@ namespace {
 summary_t summarize_symmetric(vec<mle_t> ab_v, vec<mle_t> ba_v, double lr_th, double min_portion)
 {
   summary_t s;
-  const auto [mle_v, n_na] = reconcile_by_rank(ab_v, ba_v);
-  s.n_na = n_na;
+  const auto [mle_v, nna] = reconcile_by_rank(ab_v, ba_v);
+  s.nna = nna;
 
   // A missing likelihood-ratio statistic carries no evidence, so its window is rejected.
   vec<double> all_d_v, kept_d_v;
   all_d_v.reserve(mle_v.size());
   kept_d_v.reserve(mle_v.size());
   for (const mle_t& m : mle_v) {
-    if (m.lr_ub == 0.0) ++s.n_ub;
+    if (m.lr_ub == 0.0) ++s.nub;
     all_d_v.push_back(m.d);
     if (m.lr_ub > lr_th) kept_d_v.push_back(m.d);
   }
-  s.n_filtered = all_d_v.size() - kept_d_v.size();
+  s.nfiltered = all_d_v.size() - kept_d_v.size();
 
   const double portion = all_d_v.empty() ? 0.0 : static_cast<double>(kept_d_v.size()) / static_cast<double>(all_d_v.size());
   const bool is_filtered = portion > min_portion;
@@ -302,7 +302,7 @@ void DistSC::write_pair_line(std::ostream& os, const pair_t& pr) const
   tsv_row row(os);
   row(entries_v[pr.a].rname)(entries_v[pr.b].rname)(s.d);
   row(pr.ab.d_median)(pr.ba.d_median)(pr.ab.d_mean)(pr.ba.d_mean)(pr.ab.d_highest)(pr.ba.d_highest);
-  row(pr.ab.n_valid)(pr.ba.n_valid)(s.n_ub)(s.n_na)(s.n_filtered);
+  row(pr.ab.nvalid)(pr.ba.nvalid)(s.nub)(s.nna)(s.nfiltered);
   os << '\n';
 }
 

@@ -51,7 +51,7 @@ inline void scan_mers_range(const scan_ctx_t& ctx, const char* cseq, uint64_t j0
   const LSHF* lshf = ctx.lshf;
   const Buckets* buckets = ctx.buckets;
   uint64_t l = 0;
-  uint64_t n_skip = 0; // length of the current consecutive ambiguous base run
+  uint64_t nskip = 0; // length of the current consecutive ambiguous base run
   uint64_t enc_lr = 0, enc_bp = 0;
   size_t n = 0;
 
@@ -107,10 +107,10 @@ inline void scan_mers_range(const scan_ctx_t& ctx, const char* cseq, uint64_t j0
   for (uint64_t i = j0; i < i1; ++i) {
     if (__builtin_expect(SEQ_NT4_TABLE[static_cast<uint8_t>(cseq[i])] >= 4, 0)) {
       l = 0;
-      if (++n_skip > ctx.tol_len) agg.skip_mer(i >> ctx.bin_shift);
+      if (++nskip > ctx.tol_len) agg.skip_mer(i >> ctx.bin_shift);
       continue;
     }
-    n_skip = 0;
+    nskip = 0;
     ++l;
     if (l < k) continue;
     // i + 1 - k: i - k + 1 wraps on the first window of a sequence.

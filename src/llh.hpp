@@ -316,30 +316,30 @@ inline double likelihood_ratio_statistic(double nll_ref, double nll_mle) noexcep
 }
 
 template<typename T>
-inline double max_estimable_distance(const LLH<T>& llhf, uint64_t n_total)
+inline double max_estimable_distance(const LLH<T>& llhf, uint64_t ntotal)
 {
-  if (n_total == 0) return nanx();
+  if (ntotal == 0) return nanx();
   arr<uint64_t, hdist_bound + 1> v{};
   v[llhf.hdist_th] = 1;
-  return llhf.mle(v.data(), n_total - 1);
+  return llhf.mle(v.data(), ntotal - 1);
 }
 
 template<typename T>
-inline double min_estimable_distance(const LLH<T>& llhf, uint64_t n_total)
+inline double min_estimable_distance(const LLH<T>& llhf, uint64_t ntotal)
 {
-  if (n_total == 0) return nanx();
+  if (ntotal == 0) return nanx();
   arr<uint64_t, hdist_bound + 1> v{};
-  v[0] = n_total;
+  v[0] = ntotal;
   return llhf.mle(v.data(), 0);
 }
 
 template<typename T>
-inline double compute_lr_ub(const LLH<T>& llhf, double d, uint64_t n_total)
+inline double compute_lr_ub(const LLH<T>& llhf, double d, uint64_t ntotal)
 {
-  if (!is_valid_distance(d) || n_total == 0) return nanx();
+  if (!is_valid_distance(d) || ntotal == 0) return nanx();
   arr<uint64_t, hdist_bound + 1> v{};
   v[llhf.hdist_th] = 1;
-  const uint64_t u = n_total - 1;
+  const uint64_t u = ntotal - 1;
   double nll_ceiling = nanx();
   const double d_ceiling = llhf.mle(v.data(), u, &nll_ceiling);
   if (!is_valid_distance(d_ceiling)) return nanx();
@@ -347,11 +347,11 @@ inline double compute_lr_ub(const LLH<T>& llhf, double d, uint64_t n_total)
 }
 
 template<typename T>
-inline double compute_lr_lb(const LLH<T>& llhf, double d, uint64_t n_total)
+inline double compute_lr_lb(const LLH<T>& llhf, double d, uint64_t ntotal)
 {
-  if (!is_valid_distance(d) || n_total == 0) return nanx();
+  if (!is_valid_distance(d) || ntotal == 0) return nanx();
   arr<uint64_t, hdist_bound + 1> v{};
-  v[0] = n_total;
+  v[0] = ntotal;
   double nll_floor = nanx();
   const double d_floor = llhf.mle(v.data(), 0, &nll_floor);
   if (!is_valid_distance(d_floor)) return nanx();

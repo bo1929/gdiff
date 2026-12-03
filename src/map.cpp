@@ -84,7 +84,11 @@ namespace {
   }
 }
 
-level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& levels_v, size_t min_samples, double d_floor)
+level_result_t level_thresholds(const vec<double>& sample_v,
+                                const vec<double>& levels_v,
+                                size_t min_samples,
+                                double d_floor,
+                                double d_ceiling)
 {
   level_result_t result;
   if (levels_v.empty() || sample_v.size() < min_samples) {
@@ -93,24 +97,26 @@ level_result_t level_thresholds(const vec<double>& sample_v, const vec<double>& 
   }
 
   gamma_cfg_t& cfg = result.gamma_cfg;
-  if (!fit_gamma_ml(sample_v, cfg, min_samples, d_floor)) {
-    const size_t n_above =
-      sample_v.size() - static_cast<size_t>(std::llround(cfg.p0 * static_cast<double>(sample_v.size())));
-    result.skip = n_above < min_samples ? concat_msg("background fit rejected: ",
-                                                     n_above,
-                                                     " windows above the floor, at least ",
-                                                     min_samples,
-                                                     " needed (p0=",
-                                                     cfg.p0,
-                                                     ")")
-                                        : str("background fit rejected: degenerate distribution above the floor");
+  if (!fit_gamma_ml(sample_v, cfg, min_samples, d_floor, d_ceiling)) {
+    const size_t ninterior =
+      sample_v.size() - static_cast<size_t>(std::llround((cfg.p0 + cfg.p1) * static_cast<double>(sample_v.size())));
+    result.skip = ninterior < min_samples ? concat_msg("background fit rejected: ",
+                                                       ninterior,
+                                                       " interior windows, at least ",
+                                                       min_samples,
+                                                       " needed (p0=",
+                                                       cfg.p0,
+                                                       ", p1=",
+                                                       cfg.p1,
+                                                       ")")
+                                          : str("background fit rejected: degenerate distribution between the hurdles");
     return result;
   }
   vec<double> levels = levels_v;
   std::sort(levels.begin(), levels.end()); // tightest pi first
   auto& thresholds_v = result.thresholds_v;
-  // Gamma tails can extend beyond the distance model's domain. Such thresholds cannot be exceeded
-  // by a valid estimate, and evaluating derivatives there can create false calls.
+  // Gamma quantiles are capped at the two hurdles. A level inside the floor mass has no
+  // continuous lower quantile to place; the upper side can still sit at the ceiling.
   auto place = [&](double pi, bool low) {
     if (low && cfg.p0 > 0.0 && !(pi > cfg.p0)) {
       result.drops_v.push_back({cfg.d_floor, pi, low, concat_msg("floor mass p0=", cfg.p0, " >= pi")});
@@ -176,9 +182,9 @@ void IntMap::build_null(ThreadPool& pool, const vec<double>& spurious_f_v)
   bg.d_min = bg.null_v.front();
   bg.d_max = bg.null_v.back();
   const LLH<double> probe = make_llhf(sketch, opts.hdist_th, spurious_f_v);
-  const uint64_t n_winmers = tau_in_bins(opts.tau, opts.bin_shift);
-  bg.d_floor = min_estimable_distance(probe, n_winmers);
-  bg.d_ceiling = max_estimable_distance(probe, n_winmers);
+  const uint64_t nwinmers = tau_in_bins(opts.tau, opts.bin_shift);
+  bg.d_floor = min_estimable_distance(probe, nwinmers);
+  bg.d_ceiling = max_estimable_distance(probe, nwinmers);
 }
 
 void IntMap::map_sequences(std::ostream& sout, const str& rname, ThreadPool& pool)
@@ -216,9 +222,9 @@ bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
     bg.thresholds_v.clear();
     for (double distance : sorted_unique(opts.thresholds_v))
       bg.thresholds_v.push_back({distance});
-    (void)fit_gamma_ml(bg.null_v, bg.gamma_cfg, min_samples, bg.d_floor);
+    (void)fit_gamma_ml(bg.null_v, bg.gamma_cfg, min_samples, bg.d_floor, bg.d_ceiling);
   } else {
-    auto result = level_thresholds(bg.null_v, opts.levels_v, min_samples, bg.d_floor);
+    auto result = level_thresholds(bg.null_v, opts.levels_v, min_samples, bg.d_floor, bg.d_ceiling);
     drops_v = std::move(result.drops_v);
     for (const auto& d : drops_v)
       warn_msg(rname, ": pi=", d.pi, ": ", d.low ? "lower" : "upper", " threshold dropped (", d.reason, ")");
@@ -231,18 +237,19 @@ bool IntMap::place_thresholds(std::ostream& sout, const str& rname)
   }
   warn_unresolvable_lanes(rname);
   if (std::isfinite(bg.gamma_cfg.shape)) {
-    const size_t n_above =
-      bg.null_v.size() - static_cast<size_t>(std::llround(bg.gamma_cfg.p0 * static_cast<double>(bg.null_v.size())));
-    if (n_above < warn_fit_windows)
+    const size_t ninterior =
+      bg.null_v.size() -
+      static_cast<size_t>(std::llround((bg.gamma_cfg.p0 + bg.gamma_cfg.p1) * static_cast<double>(bg.null_v.size())));
+    if (ninterior < warn_fit_windows)
       warn_msg(rname,
                ": background fit rests on only ",
-               n_above,
-               " windows above the floor; thresholds are unstable (raise --sample-size)");
+               ninterior,
+               " interior windows; thresholds are unstable (raise --sample-size)");
   }
   report_lanes(sout, rname, drops_v);
-  const size_t n_active = bg.thresholds_v.size();
-  if (n_active == 0 || n_active > rwidth)
-    error_exit(concat_msg("the threshold set yields ", n_active, " lanes; at most ", rwidth, " fit the register"));
+  const size_t nactive = bg.thresholds_v.size();
+  if (nactive == 0 || nactive > rwidth)
+    error_exit(concat_msg("the threshold set yields ", nactive, " lanes; at most ", rwidth, " fit the register"));
   return true;
 }
 
@@ -268,14 +275,14 @@ void IntMap::scan_sequence(const llh_t& llhf, size_t bix, std::optional<ext_t>& 
   const uint64_t min_bins = std::min(tau_bin, nbins);
 
   const auto ctx = make_scan_ctx(sketch, opts.bin_shift, opts.hdist_th);
-  const size_t n_active = bg.thresholds_v.size();
-  if (!forward || !forward->try_reset(nbins)) forward.emplace(llhf, nbins, n_active);
+  const size_t nactive = bg.thresholds_v.size();
+  if (!forward || !forward->try_reset(nbins)) forward.emplace(llhf, nbins, nactive);
   auto& fw = *forward;
 
   if (sketch_canonical) {
     scan_mers_range<true>(ctx, query.seq.data(), 0, enmers, intext_agg_t{fw, nullptr});
   } else {
-    if (!rc || !rc->try_reset(nbins)) rc.emplace(llhf, nbins, n_active);
+    if (!rc || !rc->try_reset(nbins)) rc.emplace(llhf, nbins, nactive);
     scan_mers_range<false>(ctx, query.seq.data(), 0, enmers, intext_agg_t{fw, &*rc});
   }
 
@@ -429,6 +436,8 @@ void IntMap::report_null(const str& rname) const
              bg.gamma_cfg.scale,
              " p0=",
              bg.gamma_cfg.p0,
+             " p1=",
+             bg.gamma_cfg.p1,
              " (",
              bg.gamma_cfg.via_ml ? "ml" : "mom",
              ")");
@@ -440,12 +449,12 @@ void IntMap::report_null(const str& rname) const
 
 void IntMap::report_calls(std::ostream& sout, const str& rname) const
 {
-  size_t n_calls = 0;
+  size_t ncalls = 0;
   for (const auto& r : records_v) {
     write_call(sout, rname, r);
-    if (is_valid_distance(r.d)) ++n_calls;
+    if (is_valid_distance(r.d)) ++ncalls;
   }
-  verbose_msg("[", rname, "] calls: ", n_calls, " / ", records_v.size(), " candidates");
+  verbose_msg("[", rname, "] calls: ", ncalls, " / ", records_v.size(), " candidates");
 }
 
 // One output row; the column order is the one `write_map_header` declares. An interval with no valid
@@ -453,7 +462,7 @@ void IntMap::report_calls(std::ostream& sout, const str& rname) const
 void IntMap::write_call(std::ostream& sout, const str& rname, const record_t& r) const
 {
   const uint64_t interval_len = r.seq_iv.b - r.seq_iv.a + 1;
-  const uint64_t n_kmers = interval_len >= k ? interval_len - k + 1 : 0;
+  const uint64_t nkmers = interval_len >= k ? interval_len - k + 1 : 0;
 
   tsv_row row(sout);
   const auto& query = batch_v[r.bix];
@@ -461,7 +470,7 @@ void IntMap::write_call(std::ostream& sout, const str& rname, const record_t& r)
   row(query.qid)(query.seq.size())(r.seq_iv.a)(r.seq_iv.b);
   if (!sketch_canonical) row(r.strand)(static_cast<uint32_t>(r.is_rc));
   row(rname)(threshold.pi)(threshold.distance)(is_high_side(threshold.distance, r.d_seq) ? "high" : "low");
-  row(interval_len)(n_kmers);
+  row(interval_len)(nkmers);
 
   if (!is_valid_distance(r.d)) {
     row("NA")(r.d_seq)(bg.d_null)("NA")(bg.d_min)(bg.d_max)(bg.d_floor)(bg.d_ceiling);
@@ -630,35 +639,34 @@ bool MapSC::validate_configuration()
   is_valid &= check_input_type(query_path, input_type::sequence, "Query");
   is_valid &= check_input_type(sketch_path, input_type::container, "Reference");
 
+  require(params.hdist_th <= hdist_bound, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th);
   if (!params.thresholds_v.empty()) {
     // --thresholds replaces --levels: the distances are given, so there is no tail budget to
     // check, only the lane count, the distance domain and uniqueness.
     const vec<double>& th_v = params.thresholds_v;
-    require(th_v.size() <= max_thresholds, "--thresholds accepts at most ", max_thresholds, " values; got ", th_v.size());
+    require(th_v.size() <= max_thresholds, "--thresholds must have at most ", max_thresholds, " values; got ", th_v.size());
     require(std::all_of(th_v.begin(), th_v.end(), [](double t) { return t > LB && t < UB; }),
             "--thresholds must be in (",
-            std::setprecision(8),
             LB,
             ", ",
             UB,
-            ").");
+            ")");
     require(sorted_unique(th_v).size() == th_v.size(), "--thresholds values must be unique");
   } else {
     const vec<double>& levels_v = params.levels_v;
     require(!levels_v.empty(), "--levels is required");
-    require(levels_v.size() <= max_levels, "--levels accepts at most ", max_levels, " values; got ", levels_v.size());
+    require(levels_v.size() <= max_levels, "--levels must have at most ", max_levels, " values; got ", levels_v.size());
     for (size_t i = 0; i < levels_v.size(); ++i)
       require(levels_v[i] > 1e-8 && levels_v[i] < 0.5, "--levels[", i, "] must be in (1e-8, 0.5); got ", levels_v[i]);
     require(sorted_unique(levels_v).size() == levels_v.size(), "--levels values must be unique");
     for (const double pi : levels_v) {
       const double expected = static_cast<double>(params.sample_size) * pi;
-      if (expected < 1.0) warn_msg("Only ~", expected, " windows per tail at level ", pi, ". Raise --sample-size.");
+      if (expected < 1.0) warn_msg("Only ~", expected, " windows at level ", pi, "; raise --sample-size");
     }
   }
 
   require(
     params.sample_size >= min_sample_size, "--sample-size must be at least ", min_sample_size, "; got ", params.sample_size);
-  require(params.hdist_th <= hdist_bound, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th);
   if (!validate_binning(params.bin_shift, params.tau)) return false;
   const uint64_t bin_size = uint64_t(1) << params.bin_shift;
   const uint64_t tau_bin = ceil_bins(params.tau, params.bin_shift);
@@ -714,10 +722,8 @@ MapSC::MapSC(CLI::App& sc)
     ->required()
     ->check(url_validator | CLI::ExistingFile);
   sc.add_option("sketch-path", sketch_path, "Reference sketch <path>")->required()->check(CLI::ExistingFile);
-  sc.add_option("-l",
-                params.tau,
-                "Window and minimum interval length in k-mers, also used for background windows. "
-                "Rounds up to whole bins and must span at least two bins.")
+  sc.add_option(
+      "-l", params.tau, "Window and minimum interval length in k-mers, also used for background; rounded to whole bins")
     ->required()
     ->check(CLI::PositiveNumber);
   sc.add_option("-b,--bin-shift", params.bin_shift, "Bin width as a power of two in k-mers (0 = one k-mer per bin) [1]");
@@ -725,27 +731,19 @@ MapSC::MapSC(CLI::App& sc)
   // The Number checks on --levels and --thresholds end each list at the first non-number, so the
   // positionals after it are not swallowed; the ranges are validated in validate_configuration.
   auto* levels_opt =
-    sc.add_option("--levels",
-                  params.levels_v,
-                  "One to three tail probabilities pi. Each places a lower threshold at the pi quantile and "
-                  "an upper one at the 1-pi quantile of the sampled hurdle null [0.01 0.001 0.0001]")
+    sc.add_option("--levels", params.levels_v, "Tail probabilities for adaptive thresholds [0.01 0.001 0.0001]")
       ->expected(1, max_levels)
       ->check(CLI::Number);
-  sc.add_option("--thresholds",
-                params.thresholds_v,
-                "Up to eight distinct distance thresholds in (1e-7, 0.4999999) used as-is, one lane each. "
-                "Skips the background threshold detection --levels performs. Mutually exclusive with --levels")
+  sc.add_option("--thresholds", params.thresholds_v, "Explicit distance thresholds; one lane each")
     ->expected(1, max_thresholds)
     ->check(CLI::Number)
     ->excludes(levels_opt);
-  sc.add_option("--sample-size", params.sample_size, "Background windows sampled per reference (at least 100) [1000]")
+  sc.add_option("--sample-size", params.sample_size, "Background windows sampled per reference [1000]")
     ->check(CLI::NonNegativeNumber);
   sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")
     ->check(CLI::NonNegativeNumber);
-  sc.add_flag("--independent-levels",
-              params.independent_levels,
-              "Let every level enumerate its own intervals. By default, levels claim in order of extremity on each side "
-              "and later levels fill only the gaps [off]");
+  sc.add_flag(
+    "--independent-levels", params.independent_levels, "Enumerate every level independently instead of filling gaps [off]");
   sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();

@@ -13,6 +13,8 @@ TEST_CASE("gamma_pvalue reads the p-value off the fitted gamma") {
   gamma_cfg_t cfg;
   cfg.shape = 4.0;
   cfg.scale = 0.02;
+  cfg.d_floor = 0.0;
+  cfg.d_ceiling = pinf();
   const boost::math::gamma_distribution<double> gamma(cfg.shape, cfg.scale);
 
   const double median = boost::math::median(gamma);
@@ -194,11 +196,11 @@ TEST_CASE("the fit carries the floor spike separately and keeps the gamma on the
   const double floor_d = 2e-7;
   const boost::math::gamma_distribution<double> gamma(shape, scale);
   const size_t n = 500;
-  const size_t n_floor = n / 5;
+  const size_t nfloor = n / 5;
 
-  vec<double> pool(n_floor, floor_d);
-  for (size_t i = 0; i < n - n_floor; ++i)
-    pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / static_cast<double>(n - n_floor)));
+  vec<double> pool(nfloor, floor_d);
+  for (size_t i = 0; i < n - nfloor; ++i)
+    pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / static_cast<double>(n - nfloor)));
   std::sort(pool.begin(), pool.end());
 
   gamma_cfg_t bare_cfg;
@@ -307,7 +309,7 @@ TEST_CASE("a rejected fit says why it was rejected")
     spike.push_back(0.01 + 0.01 * static_cast<double>(i));
   const auto too_few_above_floor = level_thresholds(spike, {0.1}, 20, 1e-9);
   CHECK(too_few_above_floor.thresholds_v.empty());
-  CHECK(too_few_above_floor.skip.find("5 windows above the floor") != std::string::npos);
+  CHECK(too_few_above_floor.skip.find("5 interior windows") != std::string::npos);
 }
 
 } // TEST_SUITE

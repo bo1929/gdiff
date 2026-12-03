@@ -27,7 +27,7 @@ struct profile_t
   double d_median = nanx();
   double d_mean = nanx();
   double d_highest = nanx();
-  uint64_t n_valid = 0; // windows with a distance
+  uint64_t nvalid = 0; // windows with a distance
 };
 
 profile_t obtain_profile(const Sketch& query, const Sketch& reference, uint32_t hdist_th);
@@ -35,11 +35,11 @@ profile_t obtain_profile(const Sketch& query, const Sketch& reference, uint32_t 
 // Reconciled summary of one pair: both directions merged rank-wise.
 struct summary_t
 {
-  double d = nanx();       // reported estimate
-  vec<double> d_v;         // distances behind `d`
-  uint64_t n_na = 0;       // ranks without a distance estimate
-  uint64_t n_ub = 0;       // windows whose likelihood-ratio statistic is zero
-  uint64_t n_filtered = 0; // windows rejected by the likelihood-ratio filter
+  double d = nanx();      // reported estimate
+  vec<double> d_v;        // distances behind `d`
+  uint64_t nna = 0;       // ranks without a distance estimate
+  uint64_t nub = 0;       // windows whose likelihood-ratio statistic is zero
+  uint64_t nfiltered = 0; // windows rejected by the likelihood-ratio filter
 };
 
 summary_t summarize_symmetric(vec<mle_t> ab_v, vec<mle_t> ba_v, double lr_th, double min_portion);

@@ -22,7 +22,8 @@ struct detect_opts
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
   uint32_t nprobes = 4;
-  double max_p = 0.05;
+  double probe_stretch = 1.25;
+  double tail_prob = 0.05;
   bool independent_levels = false;
   vec<double> thresholds_v;
 };
@@ -38,6 +39,7 @@ struct probe_t
   double distance = nanx();
   bool rc = false;
   side side = side::low;
+  bool exact = false;
 };
 
 struct detection_t
@@ -50,7 +52,6 @@ struct detection_t
   double distance = nanx();
   double d = nanx();
   double d_seq = nanx();
-  double selected_fraction = 0.0;
 };
 
 struct query_scan_t
@@ -65,21 +66,23 @@ struct query_scan_t
   void finalize();
 };
 
-struct tail_t
+struct bmodel_t
 {
   bool ok = false;
   double shape = nanx();
   double scale = nanx();
   double p0 = 0.0;
+  double p1 = 0.0;
   double d_floor = nanx();
+  double d_ceiling = nanx();
   uint64_t n = 0;
-  uint64_t n_finite = 0;
-  uint64_t n_above = 0;
-  uint64_t n_miss = 0;
-  uint64_t n_empty = 0;
-  uint64_t n_invalid = 0;
+  uint64_t nfinite = 0;
+  uint64_t nabove = 0;
+  uint64_t nmiss = 0;
+  uint64_t nempty = 0;
+  uint64_t ninvalid = 0;
 
-  void fit(vec<double> finite_v, double d_floor, size_t min_above);
+  void fit(vec<double> finite_v, double d_floor, double d_ceiling, size_t min_above);
   [[nodiscard]] double tail(bool high, double d) const;
 };
 

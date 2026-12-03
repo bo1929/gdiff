@@ -203,8 +203,8 @@ rejects "nine threshold lanes" --thresholds 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 
 rejects "duplicate thresholds" --thresholds 0.1 0.1 -l 9900 "$refused_query" "$refused_ref"
 rejects "an out-of-domain threshold" --thresholds 1.5 -l 9900 "$refused_query" "$refused_ref"
 rejects "--thresholds together with --levels" --thresholds 0.1 --levels 0.05 -l 9900 "$refused_query" "$refused_ref"
-# --levels budgets two thresholds per level and caps the list at three.
-rejects "four levels" --levels 0.1 0.05 0.01 0.005 -l 9900 "$refused_query" "$refused_ref"
+# --levels budgets two thresholds per level and caps the list at four.
+rejects "five levels" --levels 0.1 0.05 0.01 0.005 0.001 -l 9900 "$refused_query" "$refused_ref"
 rejects "a missing reference container" --thresholds 0.1 -l 9900 "$refused_query" "$WORK/does_not_exist.gs"
 # A p-value needs a usable pool: at least 100 background windows.
 rejects "--sample-size 50, below the minimum pool" --thresholds 0.1 -l 9900 --sample-size 50 "$refused_query" "$refused_ref"
@@ -213,7 +213,7 @@ echo "PASS: refused inputs"
 
 # -- Phase 4: map option equivalence ------------------------------------------
 echo "=== Phase 4: map option equivalence ==="
-MAP_BASE="-l 9900 --hdist-th 4 --sample-size 100"
+MAP_BASE="-l 9900 --hdist-th 4 --sample-size 1000"
 map_once() { # $1 = output file, rest = extra options
   local out="$1"
   shift
@@ -254,12 +254,19 @@ cmp -s "$WORK/map_ref.data" "$WORK/map_t4.data" || fail "map output depends on -
 
 # --levels resolves its own thresholds from the background and must stay well formed: each
 # level places at most one low and one high lane, so three levels fit at most 6 of the 8.
-n_lanes="$(
+nlanes="$(
   "$GDIFF" map --levels 0.05 0.01 0.005 "genomes/${first_query}.fna.gz" \
     "$WORK/sketches/${first_ref}.gs" $MAP_BASE 2>/dev/null |
     awk '/^# threshold\t/ { n++ } END { print n + 0 }'
 )"
-[ "$n_lanes" -ge 2 ] && [ "$n_lanes" -le 6 ] || fail "--levels ran $n_lanes lanes, expected 2 to 6"
+[ "$nlanes" -ge 2 ] && [ "$nlanes" -le 6 ] || fail "--levels ran $nlanes lanes, expected 2 to 6"
+
+# Four levels are allowed and can fill all eight lanes.
+"$GDIFF" map --levels 0.1 0.05 0.01 0.005 "genomes/${first_query}.fna.gz" \
+  "$WORK/sketches/${first_ref}.gs" $MAP_BASE > "$WORK/map_lv4.tsv" 2>/dev/null \
+  || fail "map rejected four --levels"
+nlanes4="$(awk '/^# threshold\t/ { n++ } END { print n + 0 }' "$WORK/map_lv4.tsv")"
+[ "$nlanes4" -ge 2 ] && [ "$nlanes4" -le 8 ] || fail "four levels ran $nlanes4 lanes, expected 2 to 8"
 
 # --thresholds places the given cutoffs verbatim: every record must name one of them, carry no
 # pi (no level placed it), and sit on the side of the background median its value implies.
@@ -440,8 +447,8 @@ done
 
 # The thresholds used lead the output as tab-separated comment lines: threshold, reference, side,
 # distance, pi.
-n_th="$(grep -c '^# threshold	' "$WORK/map_ref.tsv" || true)"
-[ "$n_th" -ge 1 ] || fail "map wrote no '# threshold' comment lines"
+nth="$(grep -c '^# threshold	' "$WORK/map_ref.tsv" || true)"
+[ "$nth" -ge 1 ] || fail "map wrote no '# threshold' comment lines"
 bad="$(grep '^# threshold	' "$WORK/map_ref.tsv" | awk -F'\t' 'NF != 5 || ($3 != "low" && $3 != "high") || $5 + 0 <= 0' | wc -l | tr -d ' ')"
 [ "$bad" = "0" ] || fail "$bad '# threshold' line(s) are not 'threshold ref side distance pi'"
 
@@ -476,8 +483,8 @@ nrun_map() {
 }
 nrun_map "$WORK/nrun.tsv" || fail "map failed on an N-run query"
 strip_comments "$WORK/nrun.tsv" > "$WORK/nrun.data"
-n_rows="$(awk 'NR>1' "$WORK/nrun.data" | wc -l | tr -d ' ')"
-[ "$n_rows" -gt 0 ] || fail "map produced no records for an N-run query"
+nrows="$(awk 'NR>1' "$WORK/nrun.data" | wc -l | tr -d ' ')"
+[ "$nrows" -gt 0 ] || fail "map produced no records for an N-run query"
 
 # A record may reach a few bases into the run - the k-mers overlapping its start are simply not
 # scored - but none may carry data on both sides of it, and none may leave the sequence.
@@ -519,10 +526,10 @@ version="$(cat "$WORK/version.txt")"
 "$GDIFF" --help > "$WORK/help.txt" || fail "--help failed"
 cmp -s "$WORK/help-bare.txt" "$WORK/help.txt" || fail "gdiff without arguments differs from --help"
 [ ! -s "$WORK/help-bare.err" ] || fail "gdiff without arguments wrote to stderr"
-grep -Fq "gdiff $version" "$WORK/help.txt" || fail "--help omitted the version"
+grep -Fq "$version" "$WORK/help.txt" || fail "--help omitted the version"
 for subcommand in sketch map detect dist merge info roll trace; do
   "$GDIFF" "$subcommand" --help > "$WORK/help-$subcommand.txt" || fail "$subcommand --help failed"
-  grep -Fq "gdiff $version" "$WORK/help-$subcommand.txt" || fail "$subcommand --help omitted the version"
+  grep -Fq "$version" "$WORK/help-$subcommand.txt" || fail "$subcommand --help omitted the version"
   "$GDIFF" "$subcommand" > "$WORK/bare-$subcommand.txt" 2> "$WORK/bare-$subcommand.err" || fail "$subcommand without arguments failed"
   cmp -s "$WORK/bare-$subcommand.txt" "$WORK/help-$subcommand.txt" || fail "$subcommand without arguments differs from --help"
   [ ! -s "$WORK/bare-$subcommand.err" ] || fail "$subcommand without arguments wrote to stderr"
@@ -533,7 +540,7 @@ fi
 
 # -- Phase 12: detect -----------------------------------------------------------
 echo "=== Phase 12: detect ==="
-DETECT_OPTS="-l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3"
+DETECT_OPTS="-l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1"
 detect_once() { # $1 = output file
   "$GDIFF" detect $DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
     > "$1" 2>/dev/null
@@ -544,7 +551,7 @@ has_records "$WORK/detect.tsv" || fail "detect produced no records"
 grep -q '^# anchors	' "$WORK/detect.tsv" || fail "detect omitted the # anchors line"
 grep -q '^# window_model	' "$WORK/detect.tsv" && fail "detect still reports a # window_model line"
 [ "$(strip_comments "$WORK/detect.tsv" | head -n 1)" = \
-  "$(printf 'seq\tseq_len\tstart\tend\treference\tthreshold\tside\td\td_seq\tselected_fraction\ttail')" ] ||
+  "$(printf 'seq\tseq_len\tstart\tend\treference\tthreshold\tside\td\td_seq\ttail')" ] ||
   fail "detect header changed"
 
 # -o must write exactly what stdout would, and the run must be deterministic.
@@ -553,36 +560,42 @@ grep -q '^# window_model	' "$WORK/detect.tsv" && fail "detect still reports a # 
 strip_comments "$WORK/detect.tsv" > "$WORK/detect.data"
 strip_comments "$WORK/detect_o.tsv" > "$WORK/detect_o.data"
 cmp -s "$WORK/detect.data" "$WORK/detect_o.data" || fail "detect -o differs from the stdout report"
-detect_once "$WORK/detect2.tsv"
-strip_comments "$WORK/detect2.tsv" > "$WORK/detect2.data"
-cmp -s "$WORK/detect.data" "$WORK/detect2.data" || fail "detect output is not stable"
+detect_once "$WORK/detect_repeat.tsv"
+strip_comments "$WORK/detect_repeat.tsv" > "$WORK/detect_repeat.data"
+cmp -s "$WORK/detect.data" "$WORK/detect_repeat.data" || fail "detect output is not stable"
 
 # Every record names one of the given cutoffs on the matching side of d_seq, stays inside the
-# sequence, and carries a selected fraction and a tail probability (or NA).
+# sequence, and carries a tail probability (or NA).
 if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
   NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
   {
-    th = $(col["threshold"]) + 0
-    ds = $(col["d_seq"]) + 0
-    if (th != 0.02 && th != 0.3) bad = 1
-    else if (th <= ds && $(col["side"]) != "low") bad = 2
-    else if (th > ds && $(col["side"]) != "high") bad = 3
-    else if ($(col["start"]) < 1 || $(col["end"]) > $(col["seq_len"])) bad = 4
-    else if ($(col["selected_fraction"]) + 0 < 0 || $(col["selected_fraction"]) + 0 > 1) bad = 5
-    else if ($(col["tail"]) != "NA" &&
-             ($(col["tail"]) + 0 < 0 || $(col["tail"]) + 0 > 1)) bad = 6
+    if ($(col["threshold"]) == "NA") {
+      if ($(col["start"]) != 1 || $(col["end"]) != $(col["seq_len"])) bad = 1
+      else if ($(col["side"]) != "low" && $(col["side"]) != "high") bad = 2
+      else if ($(col["tail"]) == "NA" ||
+               $(col["tail"]) + 0 < 0 || $(col["tail"]) + 0 > 1) bad = 3
+    } else {
+      th = $(col["threshold"]) + 0
+      ds = $(col["d_seq"]) + 0
+      if (th != 0.02 && th != 0.3) bad = 4
+      else if (th <= ds && $(col["side"]) != "low") bad = 5
+      else if (th > ds && $(col["side"]) != "high") bad = 6
+      else if ($(col["start"]) < 1 || $(col["end"]) > $(col["seq_len"])) bad = 7
+      else if ($(col["tail"]) != "NA" &&
+               ($(col["tail"]) + 0 < 0 || $(col["tail"]) + 0 > 1)) bad = 8
+    }
   }
   END { exit bad ? 1 : 0 }'; then
-  fail "a detect record carried an unexpected threshold, side, coordinate, selected fraction, or tail"
+  fail "a detect record carried an unexpected threshold, side, coordinate, or tail"
 fi
 
 # Independent levels enumerate every cutoff and can only add calls, never remove them.
 "$GDIFF" detect $DETECT_OPTS --independent-levels "genomes/${first_query}.fna.gz" \
   "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_ind.tsv" 2>/dev/null || fail "detect --independent-levels failed"
 has_records "$WORK/detect_ind.tsv" || fail "detect --independent-levels produced no records"
-n_gap="$(strip_comments "$WORK/detect.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-n_ind="$(strip_comments "$WORK/detect_ind.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-[ "$n_ind" -ge "$n_gap" ] || fail "detect --independent-levels reported fewer rows ($n_ind < $n_gap)"
+ngap="$(strip_comments "$WORK/detect.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
+nind="$(strip_comments "$WORK/detect_ind.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
+[ "$nind" -ge "$ngap" ] || fail "detect --independent-levels reported fewer rows ($nind < $ngap)"
 echo "PASS: detect"
 
 # -- Summary -------------------------------------------------------------------

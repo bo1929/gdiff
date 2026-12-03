@@ -215,9 +215,9 @@ TEST_CASE("merge when chi-square below threshold") {
     return n;
   };
 
-  const uint64_t n_strict = count_ivs(0.0);
-  const uint64_t n_merged = count_ivs(1e20);
-  CHECK(n_merged <= n_strict);
+  const uint64_t nstrict = count_ivs(0.0);
+  const uint64_t nmerged = count_ivs(1e20);
+  CHECK(nmerged <= nstrict);
 }
 
 } // TEST_SUITE

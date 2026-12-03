@@ -239,7 +239,7 @@ TEST_SUITE("container")
     const std::string samples = run_dist("--output-samples " + skc_b.string() + " " + skc_a.string());
     std::istringstream sin(samples);
     REQUIRE(std::getline(sin, line)); // header
-    size_t n_ab = 0, n_ba = 0;
+    size_t nab = 0, nba = 0;
     while (std::getline(sin, line)) {
       if (line.empty()) continue;
       CHECK(field(line, 0) == "gdiff"); // the config column precedes the pair's key
@@ -247,11 +247,11 @@ TEST_SUITE("container")
       CHECK(field(line, 2) == fa_b.filename().string());
       const std::string dir = field(line, 6); // canonical samples have no strand column
       CHECK((dir == "ab" || dir == "ba"));
-      n_ab += dir == "ab";
-      n_ba += dir == "ba";
+      nab += dir == "ab";
+      nba += dir == "ba";
     }
-    CHECK(n_ab > 0);
-    CHECK(n_ba > 0);
+    CHECK(nab > 0);
+    CHECK(nba > 0);
 
     std::filesystem::remove(fa_a);
     std::filesystem::remove(fa_b);
@@ -791,10 +791,10 @@ TEST_SUITE("CLI surface")
 
     const Container c_all(all), c_half(half);
     CHECK(c_half.get_config().frac == doctest::Approx(0.5));
-    const uint64_t n_all = c_all.open(0).get_buckets().get_nkmers();
-    const uint64_t n_half = c_half.open(0).get_buckets().get_nkmers();
-    CHECK(n_half > 0);
-    CHECK(n_half < n_all);
+    const uint64_t nall = c_all.open(0).get_buckets().get_nkmers();
+    const uint64_t nhalf = c_half.open(0).get_buckets().get_nkmers();
+    CHECK(nhalf > 0);
+    CHECK(nhalf < nall);
   }
 
   TEST_CASE("sketch --input-list reads optional name and path columns" *

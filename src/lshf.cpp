@@ -68,8 +68,8 @@ void LSHF::set_lshf()
     mask_drop_lr += (0x0000000100000001ull << npos_v[i]);
     mask_drop_bp += (0x0000000000000003ull << (npos_v[i] * 2));
   }
-  const int n_fill = 16 - (static_cast<int>(k) - static_cast<int>(h));
-  for (int i = 0; i < n_fill; ++i) {
+  const int nfill = 16 - (static_cast<int>(k) - static_cast<int>(h));
+  for (int i = 0; i < nfill; ++i) {
     mask_drop_lr += 0x0000000000000001ull << (static_cast<uint32_t>(i) + k);
   }
   for (int i = ppos_v.size() - 1; i >= 0; --i) {

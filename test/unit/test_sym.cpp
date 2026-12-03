@@ -37,7 +37,7 @@ TEST_SUITE("summarize_symmetric rank pairing")
     REQUIRE(got.size() == 2);
     CHECK(got[0] == doctest::Approx(0.05)); // min(0.10, 0.05)
     CHECK(got[1] == doctest::Approx(0.30)); // min(0.30, 0.40)
-    CHECK(summarize(ab, ba).n_na == 0);
+    CHECK(summarize(ab, ba).nna == 0);
   }
 
   TEST_CASE("rank pairing is symmetric in its arguments")
@@ -64,7 +64,7 @@ TEST_SUITE("summarize_symmetric rank pairing")
     REQUIRE(got.size() == 2);
     CHECK(got[0] == doctest::Approx(0.2)); // min(0.2, 0.7)
     CHECK(got[1] == doctest::Approx(0.5)); // 0.5 vs NaN
-    CHECK(summarize(ab, ba).n_na == 0);
+    CHECK(summarize(ab, ba).nna == 0);
   }
 
   TEST_CASE("NaNs are sorted to the tail before ranks are paired")
@@ -75,7 +75,7 @@ TEST_SUITE("summarize_symmetric rank pairing")
     const vec<double> got = merged(ab, ba);
     REQUIRE(got.size() == 1);
     CHECK(got[0] == doctest::Approx(0.2));
-    CHECK(summarize(ab, ba).n_na == 1);
+    CHECK(summarize(ab, ba).nna == 1);
   }
 
   TEST_CASE("ranks where both sides are NaN are dropped and counted")
@@ -85,7 +85,7 @@ TEST_SUITE("summarize_symmetric rank pairing")
     const vec<double> got = merged(ab, ba);
     REQUIRE(got.size() == 1);
     CHECK(got[0] == doctest::Approx(0.2));
-    CHECK(summarize(ab, ba).n_na == 2);
+    CHECK(summarize(ab, ba).nna == 2);
   }
 
   TEST_CASE("the winning window keeps its own bound, not the other side's")
@@ -94,7 +94,7 @@ TEST_SUITE("summarize_symmetric rank pairing")
     // cut placed between the two bounds, that window is rejected - were ba's 99.0 travelling instead,
     // nothing would be filtered.
     const summary_t s = summarize({mle(0.10, 7.0)}, {mle(0.50, 99.0)}, 10.0);
-    CHECK(s.n_filtered == 1);
+    CHECK(s.nfiltered == 1);
     CHECK(s.d_v.size() == 1);            // the window still counts, unfiltered
     CHECK(s.d == doctest::Approx(0.10)); // no survivor: the unfiltered mean
   }
@@ -119,7 +119,7 @@ TEST_SUITE("summarize_symmetric rank pairing")
   TEST_CASE("two empty sides yield nothing")
   {
     CHECK(merged({}, {}).empty());
-    CHECK(summarize({}, {}).n_na == 0);
+    CHECK(summarize({}, {}).nna == 0);
   }
 
 } // TEST_SUITE
@@ -131,7 +131,7 @@ TEST_SUITE("summarize_symmetric summary")
   {
     const summary_t s = summarize({mle(0.1), mle(0.2)}, {mle(0.1), mle(0.2)});
     CHECK(s.d == doctest::Approx(0.15));
-    CHECK(s.n_filtered == 0);
+    CHECK(s.nfiltered == 0);
     CHECK(s.d_v.size() == 2);
   }
 
@@ -140,14 +140,14 @@ TEST_SUITE("summarize_symmetric summary")
     // 3 of 4 survive (0.75 > 0.66): filtered mean, 0.9 outlier excluded.
     const summary_t s = summarize({mle(0.1), mle(0.2), mle(0.3), mle(0.9, 1.0)}, {});
     CHECK(s.d == doctest::Approx(0.2)); // mean(0.1, 0.2, 0.3)
-    CHECK(s.n_filtered == 1);
+    CHECK(s.nfiltered == 1);
     CHECK(s.d_v.size() == 3); // the outlier is not behind the estimate
   }
 
   TEST_CASE("the cut is strict: a bound exactly at the threshold is rejected")
   {
     const summary_t s = summarize({mle(0.1, lr_th_default), mle(0.2, lr_th_default)}, {});
-    CHECK(s.n_filtered == 2);
+    CHECK(s.nfiltered == 2);
     CHECK(s.d == doctest::Approx(0.15)); // falls back to unfiltered
   }
 
@@ -162,21 +162,21 @@ TEST_SUITE("summarize_symmetric summary")
   TEST_CASE("a missing bound carries no evidence and is rejected")
   {
     const summary_t s = summarize({mle(0.1, nanx()), mle(0.2, nanx())}, {});
-    CHECK(s.n_filtered == 2);
+    CHECK(s.nfiltered == 2);
     CHECK(s.d == doctest::Approx(0.15));
   }
 
   TEST_CASE("a bound of exactly zero is counted separately")
   {
     const summary_t s = summarize({mle(0.1, 0.0), mle(0.2, 0.0), mle(0.3)}, {});
-    CHECK(s.n_ub == 2);
-    CHECK(s.n_filtered == 2);
+    CHECK(s.nub == 2);
+    CHECK(s.nfiltered == 2);
   }
 
   TEST_CASE("NA ranks come through to the estimate")
   {
     const summary_t s = summarize({mle(0.2), mle(nanx())}, {mle(0.3), mle(nanx())});
-    CHECK(s.n_na == 1);
+    CHECK(s.nna == 1);
     CHECK(s.d_v.size() == 1);
     CHECK(s.d == doctest::Approx(0.2));
   }

@@ -22,14 +22,14 @@ struct map_opts
   uint64_t bin_shift = 1;
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
-  vec<double> levels_v;            // One to three tail probabilities pi (a lower and an upper threshold each).
+  vec<double> levels_v;            // One to four tail probabilities pi (a lower and an upper threshold each).
   vec<double> thresholds_v;        // Explicit distance thresholds; when non-empty overrides levels.
   bool independent_levels = false; // Each lane enumerates its own; false makes each side in order of extremity.
 };
 
 // `--levels` budgets the lanes: two thresholds per level, so at most rwidth / 2 levels fit the
 // register; the CLI caps the list at max_levels.
-inline constexpr size_t max_levels = (rwidth / 2) - 1;
+inline constexpr size_t max_levels = rwidth / 2;
 
 // `--thresholds` places one lane per value, so at most rwidth thresholds fit the register.
 inline constexpr size_t max_thresholds = rwidth;
@@ -112,8 +112,11 @@ struct level_result_t
 // placed each distinct threshold (a repeated threshold keeps the smallest pi). Thresholds inside
 // the floor spike, at the estimable floor or outside the distance domain are dropped and listed
 // in the result. A rejected fit or an empty threshold set carries a skip reason.
-level_result_t
-level_thresholds(const vec<double>& sample_v, const vec<double>& levels_v, size_t min_samples, double d_floor = nanx());
+level_result_t level_thresholds(const vec<double>& sample_v,
+                                const vec<double>& levels_v,
+                                size_t min_samples,
+                                double d_floor = nanx(),
+                                double d_ceiling = nanx());
 
 // What the sampled windows say about one reference: the null sample, the hurdle fit and the
 // thresholds placed from it. Filled once per reference, then read-only during the scan.

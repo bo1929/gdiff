@@ -28,7 +28,7 @@ static int run(int argc, char** argv)
   formatter.description_paragraph_width(std::numeric_limits<std::size_t>::max());
   app.set_help_flag("--help", "Print this help message and exit");
   app.set_version_flag("--version", gdiff_version, "Print the gdiff version and exit");
-  app.footer(str("gdiff ") + gdiff_version);
+  app.footer(str("version: ") + gdiff_version);
   app.failure_message([](const CLI::App*, const CLI::Error& e) { return str(e.what()) + '\n'; });
   app.fallthrough();
 

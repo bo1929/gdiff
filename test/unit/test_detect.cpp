@@ -12,12 +12,12 @@
 #include <string>
 #include <vector>
 
-static query_scan_t make_scan(const LLH<double>& llh, uint64_t enmers, bool canonical)
+static query_scan_t make_scan(const LLH<double>& llh, uint64_t enmers, bool canonical, uint64_t close_bins = 20)
 {
   const uint64_t nbins = ceil_bins(enmers, 0);
   query_scan_t scan(llh, nbins, canonical, enmers);
   for (uint64_t i = 0; i < nbins; ++i) {
-    const bool close = i < 20;
+    const bool close = i < close_bins;
     scan.fw.aggregate_mer(close ? 0 : 4, i);
     scan.fw.aggregate_mer(close ? 1 : 4, i);
     if (scan.rc) {
@@ -36,6 +36,7 @@ TEST_SUITE("detect thresholds")
   {
     detect_opts opts;
     opts.nprobes = 4;
+    opts.probe_stretch = 1.0;
     const double d_floor = 0.01;
     const double d_ceiling = 0.4;
     const double d_seq = 0.3;
@@ -58,6 +59,91 @@ TEST_SUITE("detect thresholds")
     CHECK(high_v.front() > high_v.back());
     CHECK(low_v.back() < d_seq);
     CHECK(high_v.back() > d_seq);
+  }
+
+  TEST_CASE("the probe stretch pins the extreme fraction and scales the gaps")
+  {
+    detect_opts opts;
+    opts.nprobes = 4;
+    opts.probe_stretch = 1.5;
+    const double d_floor = 0.01;
+    const double d_ceiling = 0.4;
+    const double d_seq = 0.3;
+    const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, d_seq, nanx());
+
+    const double fractions[] = {1.0 / 31.0, 4.0 / 31.0, 10.0 / 31.0, 22.0 / 31.0};
+    vec<double> low_v;
+    vec<double> high_v;
+    for (const probe_t& thr : thresholds_v) {
+      CHECK_FALSE(thr.rc);
+      (thr.side == side::low ? low_v : high_v).push_back(thr.distance);
+    }
+    REQUIRE(low_v.size() == 4);
+    REQUIRE(high_v.size() == 4);
+    for (size_t i = 0; i < 4; ++i) {
+      CHECK(low_v[i] == doctest::Approx(d_floor + (d_seq - d_floor) * fractions[i]));
+      CHECK(high_v[i] == doctest::Approx(d_ceiling + (d_seq - d_ceiling) * fractions[i]));
+    }
+  }
+
+  TEST_CASE("the worse strand gets low-side probes only")
+  {
+    detect_opts opts;
+    opts.nprobes = 4;
+    opts.probe_stretch = 1.0;
+    const vec<probe_t> thresholds_v = make_thresholds(opts, 0.01, 0.4, 0.2, 0.3);
+
+    size_t fw_low = 0;
+    size_t fw_high = 0;
+    size_t rc_low = 0;
+    size_t rc_high = 0;
+    for (const probe_t& thr : thresholds_v) {
+      if (thr.rc) {
+        (thr.side == side::low ? rc_low : rc_high) += 1;
+      } else {
+        (thr.side == side::low ? fw_low : fw_high) += 1;
+      }
+    }
+    CHECK(fw_low == 4);
+    CHECK(fw_high == 4);
+    CHECK(rc_low == 4);
+    CHECK(rc_high == 0);
+  }
+
+  TEST_CASE("threshold zero maps to the floor plus epsilon")
+  {
+    detect_opts opts;
+    opts.thresholds_v = {0.0};
+    const double d_floor = 0.01;
+    const double d_seq = 0.3;
+    const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, 0.4, d_seq, nanx());
+
+    REQUIRE(thresholds_v.size() == 1);
+    CHECK(thresholds_v[0].distance > d_floor);
+    CHECK(thresholds_v[0].distance < d_floor + 1e-9);
+    CHECK(thresholds_v[0].side == side::low);
+    CHECK(thresholds_v[0].exact);
+    CHECK_FALSE(thresholds_v[0].rc);
+  }
+
+  TEST_CASE("explicit high thresholds are skipped for the worse strand")
+  {
+    detect_opts opts;
+    opts.thresholds_v = {0.1, 0.35};
+    const vec<probe_t> thresholds_v = make_thresholds(opts, 0.01, 0.4, 0.2, 0.3);
+
+    size_t fw_high = 0;
+    size_t rc_high = 0;
+    for (const probe_t& thr : thresholds_v) {
+      if (thr.side != side::high) continue;
+      if (thr.rc) {
+        ++rc_high;
+      } else {
+        ++fw_high;
+      }
+    }
+    CHECK(fw_high == 1);
+    CHECK(rc_high == 0);
   }
 
   TEST_CASE("fewer than four probes keep a prefix of the four-point grid")
@@ -124,10 +210,9 @@ TEST_SUITE("detect intervals")
     opts.tau = 4;
     opts.bin_shift = 0;
     opts.nprobes = 4;
-    opts.max_p = 1.0;
 
     const auto run = [&](bool independent) {
-      query_scan_t scan = make_scan(llh, 60, true);
+      query_scan_t scan = make_scan(llh, 60, true, 5);
       opts.independent_levels = independent;
       const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, scan.d_fw, nanx());
       return detect_intervals(scan, llh, opts, thresholds_v);
@@ -137,26 +222,6 @@ TEST_SUITE("detect intervals")
     const vec<detection_t> independent_v = run(true);
     REQUIRE_FALSE(gap_v.empty());
     CHECK(independent_v.size() > gap_v.size());
-    for (const detection_t& det : independent_v) {
-      CHECK(det.selected_fraction >= 0.0);
-      CHECK(det.selected_fraction <= 1.0);
-    }
-  }
-
-  TEST_CASE("the selected-fraction cap rejects a whole batch")
-  {
-    const LLH<double> llh(27, 11, 0.5, 3, 0.1);
-    const double d_floor = min_estimable_distance(llh, 4);
-    const double d_ceiling = max_estimable_distance(llh, 4);
-    detect_opts opts;
-    opts.tau = 4;
-    opts.bin_shift = 0;
-    opts.nprobes = 4;
-    opts.max_p = 0.01;
-
-    query_scan_t scan = make_scan(llh, 60, true);
-    const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, scan.d_fw, nanx());
-    CHECK(detect_intervals(scan, llh, opts, thresholds_v).empty());
   }
 
 } // TEST_SUITE
@@ -164,7 +229,7 @@ TEST_SUITE("detect intervals")
 TEST_SUITE("window model")
 {
 
-  TEST_CASE("tails are one sided around the floor and a rejected fit stays unavailable")
+  TEST_CASE("tails are one sided around each hurdle and a rejected fit stays unavailable")
   {
     tail_t model;
     vec<double> sample_v;
@@ -172,22 +237,27 @@ TEST_SUITE("window model")
       sample_v.push_back(0.01);
     for (int i = 0; i < 60; ++i)
       sample_v.push_back(0.02 + (0.003 * i));
+    for (int i = 0; i < 20; ++i)
+      sample_v.push_back(0.25);
     model.n = sample_v.size();
-    model.n_finite = sample_v.size();
-    model.fit(sample_v, 0.01, 50);
+    model.nfinite = sample_v.size();
+    model.fit(sample_v, 0.01, 0.25, 50);
     REQUIRE(model.ok);
-    CHECK(model.p0 == doctest::Approx(0.25));
-    CHECK(model.n_above == 60);
+    CHECK(model.p0 == doctest::Approx(0.2));
+    CHECK(model.p1 == doctest::Approx(0.2));
+    CHECK(model.nabove == 60);
     CHECK(model.tail(false, 0.0) == doctest::Approx(0.0));
     CHECK(model.tail(false, 0.01) == doctest::Approx(model.p0));
     CHECK(model.tail(true, 0.01) == doctest::Approx(1.0));
-    const double upper = model.tail(true, 0.25);
+    CHECK(model.tail(true, 0.25) == doctest::Approx(model.p1));
+    CHECK(model.tail(false, 0.25) == doctest::Approx(1.0));
+    const double upper = model.tail(true, 0.2);
     CHECK(upper > 0.0);
     CHECK(upper < 0.5);
     CHECK(std::isnan(model.tail(false, nanx())));
 
     tail_t rejected;
-    rejected.fit({0.2, 0.3}, 0.01, 50);
+    rejected.fit({0.2, 0.3}, 0.01, 0.35, 50);
     CHECK_FALSE(rejected.ok);
     CHECK(std::isnan(rejected.tail(false, 0.2)));
   }
@@ -249,7 +319,7 @@ TEST_SUITE("detect CLI")
     REQUIRE(std::system(sketch_cmd.c_str()) == 0);
 
     const auto out = test_util::path("detect_cli.tsv");
-    const std::string detect_cmd = "./gdiff detect -l 500 --hdist-th 3 --sample-size 100 --thresholds 0.2 " +
+    const std::string detect_cmd = "./gdiff detect -l 500 --hdist-th 3 --sample-size 100 --thresholds 0.2 --tail-prob 1 " +
                                    query_fa.string() + " " + sketch.string() + " > " + out.string() + " 2>/dev/null";
     REQUIRE(std::system(detect_cmd.c_str()) == 0);
 
@@ -262,8 +332,7 @@ TEST_SUITE("detect CLI")
     while (std::getline(in, line)) {
       if (line.empty() || line[0] == '#') continue;
       if (!header_seen) {
-        CHECK(line ==
-              "seq\tseq_len\tstart\tend\tstrand\tis_rc\treference\tthreshold\tside\td\td_seq\tselected_fraction\ttail");
+        CHECK(line == "seq\tseq_len\tstart\tend\tstrand\treference\tthreshold\tside\td\td_seq\ttail");
         header_seen = true;
         continue;
       }
@@ -275,10 +344,10 @@ TEST_SUITE("detect CLI")
         if (tab == std::string::npos) break;
         b = tab + 1;
       }
-      REQUIRE(fields_v.size() == 13);
+      REQUIRE(fields_v.size() == 11);
       ++rows;
-      if (fields_v[5] == "1") ++rc_rows;
-      if (fields_v[8] == "high") ++high_rows;
+      if (fields_v[4].ends_with("/-")) ++rc_rows;
+      if (fields_v[7] == "high") ++high_rows;
     }
     CHECK(header_seen);
     CHECK(rows > 0);

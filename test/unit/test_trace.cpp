@@ -261,13 +261,13 @@ TEST_CASE("table shape, coordinates and counts" * doctest::skip(!trace_cli_avail
 
   // The 200 N run breaks the bins it covers; the clean sequence has none.
   size_t q_skips = 0;
-  size_t n_skips = 0;
+  size_t nskips = 0;
   for (size_t r = 0; r < t.rows.size(); ++r)
     q_skips += t.str(r, "skip") == "1";
   for (size_t r = 0; r < n.rows.size(); ++r)
-    n_skips += n.str(r, "skip") == "1";
+    nskips += n.str(r, "skip") == "1";
   CHECK(q_skips == 0);
-  CHECK(n_skips > 0);
+  CHECK(nskips > 0);
 }
 
 TEST_CASE("derivative columns end at the whole-sequence derivative" * doctest::skip(!trace_cli_available()))
@@ -502,13 +502,13 @@ TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" *
   CHECK(same(pre_png, bp_png));
   CHECK_FALSE(same(pre_png, other_png));
 
-  const fs::path n_tsv = test_util::path("gtrace_n.tsv");
-  write_table(n_tsv, select_rows(full, "seq", "trace_n"));
-  const fs::path n_pre = test_util::path("gtrace_n_pre.png");
-  const fs::path n_sel = test_util::path("gtrace_n_sel.png");
-  REQUIRE(ok(n_tsv.string() + " -o " + n_pre.string()));
-  REQUIRE(ok(tsv.string() + " --seq trace_n -o " + n_sel.string()));
-  CHECK(same(n_pre, n_sel));
+  const fs::path ntsv = test_util::path("gtrace_n.tsv");
+  write_table(ntsv, select_rows(full, "seq", "trace_n"));
+  const fs::path npre = test_util::path("gtrace_n_pre.png");
+  const fs::path nsel = test_util::path("gtrace_n_sel.png");
+  REQUIRE(ok(ntsv.string() + " -o " + npre.string()));
+  REQUIRE(ok(tsv.string() + " --seq trace_n -o " + nsel.string()));
+  CHECK(same(npre, nsel));
 
   // --ref picks one sketch of several.
   const fs::path two_tsv = test_util::path("gtrace_two.tsv");
