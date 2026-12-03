@@ -2,15 +2,19 @@
 
 #include "bgamma.hpp"
 #include "msg.hpp"
+#include "qpack.hpp"
 #include "random.hpp"
 #include "rqseq.hpp"
 #include "scan.hpp"
+#include "tpool.hpp"
 #include "utils.hpp"
 #include "windows.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <random>
+#include <sys/mman.h>
 #include <utility>
 
 namespace {
@@ -25,12 +29,13 @@ namespace {
   {
     IntExt<double>& fw;
     IntExt<double>* rc;
+    uint64_t bin_offset = 0;
 
-    void operator()(uint64_t bin, uint32_t hd, bool is_rc) const { (is_rc ? *rc : fw).aggregate_mer(hd, bin); }
+    void operator()(uint64_t bin, uint32_t hd, bool is_rc) const { (is_rc ? *rc : fw).aggregate_mer(hd, bin + bin_offset); }
     void skip_mer(uint64_t bin) const
     {
-      fw.skip_mer(bin);
-      if (rc) rc->skip_mer(bin);
+      fw.skip_mer(bin + bin_offset);
+      if (rc) rc->skip_mer(bin + bin_offset);
     }
   };
 
@@ -106,6 +111,14 @@ namespace {
       const size_t min_above = std::max<size_t>(min_fit_windows, sample_v.size() / sample_size_reqf);
       model.fit(std::move(sample_v), d_floor, d_ceiling, min_above);
       return model;
+    }
+
+    void merge(const window_values_t& other)
+    {
+      d_v.insert(d_v.end(), other.d_v.begin(), other.d_v.end());
+      nempty += other.nempty;
+      nmiss += other.nmiss;
+      ninvalid += other.ninvalid;
     }
   };
 
@@ -197,6 +210,14 @@ namespace {
     size_t qix = 0;
     double d_fw = nanx();
     double d_rc = nanx();
+  };
+
+  struct contig_result_t
+  {
+    window_values_t fw;
+    window_values_t rc;
+    vec<detection_t> detections_v;
+    seq_scan_t seq;
   };
 
   struct reference_t
@@ -314,51 +335,49 @@ namespace {
         "[", rname, "] tail fit rests on only ", model.nabove, " interior windows; tail is unstable (raise --sample-size)"));
   }
 
-  void warn_unreachable_thresholds(const vec<reference_t>& refs_v, const detect_opts& opts)
+  void warn_unreachable_thresholds(const reference_t& ref, const detect_opts& opts)
   {
     if (opts.thresholds_v.empty()) return;
-    for (const reference_t& ref : refs_v) {
-      for (const double distance : opts.thresholds_v) {
-        if (distance == 0.0) continue;
-        if (std::isfinite(ref.d_floor) && !(distance > ref.d_floor * (1.0 + 1e-12)))
-          warn_msg(ref.sketch.get_rname(),
-                   ": threshold=",
-                   distance,
-                   " is at or below the estimable floor (",
-                   ref.d_floor,
-                   "); expect no calls");
-        else if (std::isfinite(ref.d_ceiling) && distance > ref.d_ceiling)
-          warn_msg(ref.sketch.get_rname(),
-                   ": threshold=",
-                   distance,
-                   " is above the window ceiling (",
-                   ref.d_ceiling,
-                   "); only intervals longer than -l can reach it");
-      }
+    for (const double distance : opts.thresholds_v) {
+      if (distance == 0.0) continue;
+      if (std::isfinite(ref.d_floor) && !(distance > ref.d_floor * (1.0 + 1e-12)))
+        warn_msg(ref.sketch.get_rname(),
+                 ": threshold=",
+                 distance,
+                 " is at or below the estimable floor (",
+                 ref.d_floor,
+                 "); expect no calls");
+      else if (std::isfinite(ref.d_ceiling) && distance > ref.d_ceiling)
+        warn_msg(ref.sketch.get_rname(),
+                 ": threshold=",
+                 distance,
+                 " is above the window ceiling (",
+                 ref.d_ceiling,
+                 "); only intervals longer than -l can reach it");
     }
   }
 
-  void record_values(reference_t& ref, const query_scan_t& scan, const vec<uint64_t>& bins_v, uint64_t tau_eff)
+  void record_values(window_values_t& values_fw,
+                     window_values_t* values_rc,
+                     const LLH<double>& llh,
+                     const query_scan_t& scan,
+                     const vec<uint64_t>& bins_v,
+                     uint64_t tau_eff)
   {
     for (const uint64_t bin : bins_v) {
       const interval_t bins{bin, bin + tau_eff};
-      ref.values_fw.add(scan.fw.counts(bins), ref.llh);
-      if (scan.rc) ref.values_rc.add(scan.rc->counts(bins), ref.llh);
+      values_fw.add(scan.fw.counts(bins), llh);
+      if (values_rc && scan.rc) values_rc->add(scan.rc->counts(bins), llh);
     }
   }
 
-  vec<reference_t> load_references(const Container& file, const detect_opts& opts, uint64_t tau)
+  reference_t load_reference(const Container& file, uint32_t i, const detect_opts& opts, uint64_t tau)
   {
-    vec<reference_t> refs_v;
-    refs_v.reserve(file.size());
-    for (uint32_t i = 0; i < file.size(); ++i) {
-      Sketch sketch = file.open(i, SketchLoad::Buckets);
-      LLH<double> llh = make_llhf(sketch, opts.hdist_th, sketch.get_spurious_f(opts.hdist_th));
-      const double d_floor = min_estimable_distance(llh, tau);
-      const double d_ceiling = max_estimable_distance(llh, tau);
-      refs_v.push_back(reference_t{std::move(sketch), std::move(llh), d_floor, d_ceiling, {}, {}, {}, {}});
-    }
-    return refs_v;
+    Sketch sketch = file.open(i, SketchLoad::Buckets);
+    LLH<double> llh = make_llhf(sketch, opts.hdist_th, sketch.get_spurious_f(opts.hdist_th));
+    const double d_floor = min_estimable_distance(llh, tau);
+    const double d_ceiling = max_estimable_distance(llh, tau);
+    return {std::move(sketch), std::move(llh), d_floor, d_ceiling, {}, {}, {}, {}};
   }
 
   bool write_detection(std::ostream& os,
@@ -449,29 +468,26 @@ namespace {
     return wrote;
   }
 
-  uint64_t write_report(std::ostream& os,
-                        const vec<reference_t>& refs_v,
-                        const vec<query_info_t>& queries_v,
-                        bool canonical,
-                        uint32_t k,
-                        const detect_opts& opts)
+  uint64_t write_reference(std::ostream& os,
+                           const reference_t& ref,
+                           const vec<query_info_t>& queries_v,
+                           bool canonical,
+                           uint32_t k,
+                           const detect_opts& opts)
   {
-    uint64_t ndetection = 0;
-    for (const reference_t& ref : refs_v) {
-      const bmodel_t model_fw = ref.values_fw.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
-      const bmodel_t model_rc =
-        canonical ? bmodel_t{} : ref.values_rc.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
-      write_anchor(os, ref);
-      warn_tail(ref.sketch.get_rname(), model_fw, needs_tail(ref.detections_v, false));
-      if (!canonical) warn_tail(ref.sketch.get_rname(), model_rc, needs_tail(ref.detections_v, true));
+    const bmodel_t model_fw = ref.values_fw.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
+    const bmodel_t model_rc =
+      canonical ? bmodel_t{} : ref.values_rc.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
+    write_anchor(os, ref);
+    warn_tail(ref.sketch.get_rname(), model_fw, needs_tail(ref.detections_v, false));
+    if (!canonical) warn_tail(ref.sketch.get_rname(), model_rc, needs_tail(ref.detections_v, true));
 
-      for (const detection_t& di : ref.detections_v)
-        if (write_detection(
-              os, di, queries_v[di.qix], ref, model_fw, model_rc, canonical, k, opts.bin_shift, opts.tail_prob))
-          ++ndetection;
-      for (const seq_scan_t& seq : ref.seq_scans_v)
-        if (write_contig(os, seq, queries_v[seq.qix], ref, model_fw, model_rc, canonical, opts.tail_prob)) ++ndetection;
-    }
+    uint64_t ndetection = 0;
+    for (const detection_t& di : ref.detections_v)
+      if (write_detection(os, di, queries_v[di.qix], ref, model_fw, model_rc, canonical, k, opts.bin_shift, opts.tail_prob))
+        ++ndetection;
+    for (const seq_scan_t& seq : ref.seq_scans_v)
+      if (write_contig(os, seq, queries_v[seq.qix], ref, model_fw, model_rc, canonical, opts.tail_prob)) ++ndetection;
     return ndetection;
   }
 
@@ -547,6 +563,35 @@ scan_query(const Sketch& sketch, const LLH<double>& llh, const char* seq, uint64
     scan_mers_range<true>(ctx, seq, 0, enmers, scan_agg_t{scan.fw, nullptr});
   } else {
     scan_mers_range<false>(ctx, seq, 0, enmers, scan_agg_t{scan.fw, &*scan.rc});
+  }
+  scan.finalize();
+  return scan;
+}
+
+query_scan_t scan_query_packed(const Sketch& sketch, const LLH<double>& llh, const packed_seq_t& p, const detect_opts& opts)
+{
+  const uint64_t nbins = ceil_bins(p.enmers, opts.bin_shift);
+  query_scan_t scan(llh, nbins, sketch.is_canonical(), p.enmers);
+  const auto ctx = make_scan_ctx(sketch, opts.bin_shift, opts.hdist_th);
+  const bool canonical = sketch.is_canonical();
+
+  for (const uint32_t bin : p.skip_bins) {
+    scan.fw.skip_mer(bin);
+    if (!canonical) scan.rc->skip_mer(bin);
+  }
+
+  constexpr uint64_t block_starts = uint64_t(1) << 16;
+  vec<char> buf(block_starts + ctx.k - 1);
+  for (uint64_t j0 = 0; j0 < p.enmers; j0 += block_starts) {
+    const uint64_t j1 = std::min(j0 + block_starts, p.enmers);
+    const uint64_t nbase = (j1 - j0) + ctx.k - 1;
+    decode_range(p, j0, nbase, buf.data());
+    scan_agg_t agg{scan.fw, canonical ? nullptr : &*scan.rc, j0 >> opts.bin_shift};
+    if (canonical) {
+      scan_mers_range<true>(ctx, buf.data(), 0, j1 - j0, agg);
+    } else {
+      scan_mers_range<false>(ctx, buf.data(), 0, j1 - j0, agg);
+    }
   }
   scan.finalize();
   return scan;
@@ -662,65 +707,94 @@ void DetectSC::detect()
   }
 
   const bool canonical = file.get_config().canonical;
+  const uint32_t k = file.get_config().k;
   const uint64_t tau_bins = tau_in_bins(params.tau, params.bin_shift);
   const uint64_t tau_eff = tau_bins >> params.bin_shift;
   const uint64_t step_bins = std::max<uint64_t>(1, tau_eff / 2);
+  const bool ascii_query = std::getenv("GDIF_ASCII_QUERY") != nullptr;
+
+  // Read and pack the query once. The packed form is read-only for the rest of the run.
   std::mt19937 phase_rng(seed);
   std::uniform_int_distribution<uint64_t> phase_pick(0, step_bins - 1);
-  vec<reference_t> refs_v = load_references(file, params, tau_bins);
-  const uint32_t k = refs_v.front().sketch.get_k();
-
+  vec<packed_seq_t> packed_v;
   vec<query_info_t> queries_v;
-  info_msg("Detecting ", query_path, " against ", refs_v.size(), " sketch(es)");
+  vec<uint64_t> phases_v;
   uint64_t nskip = 0;
+  {
+    QSeq qs(query_path);
+    bool is_contd = true;
+    while (is_contd) {
+      qs.clear();
+      is_contd = qs.read_next_batch();
+      for (const qseq_t& query : qs.get_batch_v()) {
+        const std::optional<uint64_t> enmers = query_enmers(query, k, params, tau_eff);
+        if (!enmers) {
+          ++nskip;
+          continue;
+        }
+        packed_seq_t packed;
+        pack_sequence(query.seq.data(), query.seq.size(), packed);
+        packed.enmers = *enmers;
+        build_skip_bins(packed, k, params.bin_shift);
+        packed_v.push_back(std::move(packed));
+        queries_v.push_back({query.qid, query.seq.size(), *enmers});
+        phases_v.push_back(phase_pick(phase_rng));
+      }
+    }
+  }
 
-  warn_unreachable_thresholds(refs_v, params);
+  ThreadPool pool(std::max(1u, num_threads));
 
+  info_msg("Detecting ", query_path, " against ", file.size(), " sketch(es) with ", pool.size(), " thread(s)");
   open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
   set_precision(os, 5);
   write_provenance(os);
   write_header(os, canonical);
 
-  QSeq qs(query_path);
-  bool is_contd = true;
-  while (is_contd) {
-    qs.clear();
-    is_contd = qs.read_next_batch();
-    for (const qseq_t& query : qs.get_batch_v()) {
-      const std::optional<uint64_t> enmers = query_enmers(query, k, params, tau_eff);
-      if (!enmers) {
-        ++nskip;
-        continue;
-      }
-      const size_t qix = queries_v.size();
-      queries_v.push_back({query.qid, query.seq.size(), *enmers});
+  uint64_t ndetection = 0;
+  for (uint32_t ri = 0; ri < file.size(); ++ri) {
+    reference_t ref = load_reference(file, ri, params, tau_bins);
+    warn_unreachable_thresholds(ref, params);
 
-      const uint64_t phase = phase_pick(phase_rng);
-      const uint64_t max_end_bin = *enmers >> params.bin_shift;
-      vec<uint64_t> bins_v;
-      bool sampled = false;
-      for (reference_t& ref : refs_v) {
-        query_scan_t scan = scan_query(ref.sketch, ref.llh, query.seq.data(), *enmers, params);
-        ref.seq_scans_v.push_back({qix, scan.d_fw, scan.d_rc});
-        if (!sampled) {
-          bins_v = sample_windows(scan.fw, max_end_bin, tau_eff, step_bins, phase);
-          sampled = true;
+    vec<contig_result_t> results_v(packed_v.size());
+    pool.parallel_for(packed_v.size(), 1, [&](uint64_t qix) {
+      const packed_seq_t& p = packed_v[qix];
+      query_scan_t scan = [&]() {
+        if (ascii_query) {
+          vec<char> ascii(p.len);
+          decode_range(p, 0, p.len, ascii.data());
+          return scan_query(ref.sketch, ref.llh, ascii.data(), p.enmers, params);
         }
-        record_values(ref, scan, bins_v, tau_eff);
+        return scan_query_packed(ref.sketch, ref.llh, p, params);
+      }();
 
-        const vec<probe_t> thresholds_v = make_thresholds(params, ref.d_floor, ref.d_ceiling, scan.d_fw, scan.d_rc);
-        const double strand_diff = scan.rc ? ::strand_diff(scan.d_fw, scan.d_rc) : nanx();
-        for (detection_t di : detect_intervals(scan, ref.llh, params, thresholds_v)) {
-          di.qix = qix;
-          di.strand = scan.rc ? report_strand(di.rc, strand_diff) : '.';
-          ref.detections_v.push_back(di);
-        }
+      contig_result_t& result = results_v[qix];
+      const uint64_t max_end_bin = p.enmers >> params.bin_shift;
+      const vec<uint64_t> bins_v = sample_windows(scan.fw, max_end_bin, tau_eff, step_bins, phases_v[qix]);
+      record_values(result.fw, scan.rc ? &result.rc : nullptr, ref.llh, scan, bins_v, tau_eff);
+
+      const vec<probe_t> thresholds_v = make_thresholds(params, ref.d_floor, ref.d_ceiling, scan.d_fw, scan.d_rc);
+      const double strand_diff = scan.rc ? ::strand_diff(scan.d_fw, scan.d_rc) : nanx();
+      for (detection_t di : detect_intervals(scan, ref.llh, params, thresholds_v)) {
+        di.qix = qix;
+        di.strand = scan.rc ? report_strand(di.rc, strand_diff) : '.';
+        result.detections_v.push_back(di);
       }
+      result.seq = {qix, scan.d_fw, scan.d_rc};
+    });
+
+    for (const contig_result_t& result : results_v) {
+      ref.values_fw.merge(result.fw);
+      if (!canonical) ref.values_rc.merge(result.rc);
+      ref.detections_v.insert(ref.detections_v.end(), result.detections_v.begin(), result.detections_v.end());
+      ref.seq_scans_v.push_back(result.seq);
     }
-  }
+    ndetection += write_reference(os, ref, queries_v, canonical, k, params);
 
-  const uint64_t ndetection = write_report(os, refs_v, queries_v, canonical, k, params);
+    const scentry& e = file.get_entry(ri);
+    file.advise(e.buckets_offset, e.buckets_len, MADV_DONTNEED);
+  }
 
   if (nskip > 0) info_msg("Skipped ", nskip, " query sequence(s) unsuitable for -l ", params.tau);
   info_msg("Reported ", ndetection, " interval(s)");

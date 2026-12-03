@@ -598,6 +598,20 @@ nind="$(strip_comments "$WORK/detect_ind.tsv" | awk 'NR > 1' | wc -l | tr -d ' '
 [ "$nind" -ge "$ngap" ] || fail "detect --independent-levels reported fewer rows ($nind < $ngap)"
 echo "PASS: detect"
 
+# -- Phase 13: packed query equivalence ----------------------------------------
+echo "=== Phase 13: packed query equivalence ==="
+while read -r name; do
+  "$GDIFF" detect $DETECT_OPTS "genomes/${name}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+    -o "$WORK/packed_${name}.tsv" >/dev/null 2>&1 || fail "packed detect failed for ${name}"
+  GDIF_ASCII_QUERY=1 "$GDIFF" detect $DETECT_OPTS "genomes/${name}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+    -o "$WORK/ascii_${name}.tsv" >/dev/null 2>&1 || fail "ASCII detect failed for ${name}"
+  strip_comments "$WORK/packed_${name}.tsv" > "$WORK/packed_${name}.data"
+  strip_comments "$WORK/ascii_${name}.tsv" > "$WORK/ascii_${name}.data"
+  cmp -s "$WORK/packed_${name}.data" "$WORK/ascii_${name}.data" ||
+    fail "packed and ASCII detect differ for ${name}"
+done < genome_names.txt
+echo "PASS: packed query equivalence"
+
 # -- Summary -------------------------------------------------------------------
 echo ""
 if [ "$FAIL" -ne 0 ] || [ "$ENUM_FAIL" -ne 0 ] || [ "$CONT_FAIL" -ne 0 ]; then
