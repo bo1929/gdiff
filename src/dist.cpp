@@ -213,7 +213,7 @@ profile_t obtain_profile(const Sketch& query, const Sketch& reference, uint32_t 
   std::sort(d_v.begin(), d_v.end());
   profile.d_median = linear_quantile(d_v, 0.5);
   profile.d_mean = mean_of(d_v);
-  profile.d_highest = max_of(d_v);
+  profile.d_max = max_of(d_v);
   profile.nvalid = d_v.size();
   return profile;
 }
@@ -278,6 +278,7 @@ summary_t summarize_symmetric(vec<mle_t> ab_v, vec<mle_t> ba_v, double lr_th, do
   const bool is_filtered = portion > min_portion;
   s.d = mean_of(is_filtered ? kept_d_v : all_d_v);
   s.d_v = std::move(is_filtered ? kept_d_v : all_d_v);
+  s.n = s.d_v.size();
   return s;
 }
 
@@ -285,13 +286,13 @@ void DistSC::write_header(std::ostream& os, bool canonical) const
 {
   tsv_row row(os);
   if (params.output_samples) {
-    row("config")("genome_a")("genome_b")("seq")("start")("end");
+    row("seq")("start")("end");
     if (!canonical) row("strand");
-    row("direction")("d")("p_ub");
+    row("genome_a")("genome_b")("direction")("d")("p_ceiling");
   } else {
-    row("genome_a")("genome_b")("d");
-    row("d_median_ab")("d_median_ba")("d_mean_ab")("d_mean_ba")("d_highest_ab")("d_highest_ba");
-    row("n_ab")("n_ba")("n_ub")("n_na")("n_filtered");
+    row("genome_a")("genome_b")("d")("n");
+    row("d_median_ab")("d_median_ba")("d_mean_ab")("d_mean_ba")("d_max_ab")("d_max_ba");
+    row("n_ab")("n_ba");
   }
   os << '\n';
 }
@@ -300,9 +301,9 @@ void DistSC::write_pair_line(std::ostream& os, const pair_t& pr) const
 {
   const summary_t s = summarize_symmetric(pr.ab.windows_v, pr.ba.windows_v, params.lr_th, params.min_portion);
   tsv_row row(os);
-  row(entries_v[pr.a].rname)(entries_v[pr.b].rname)(s.d);
-  row(pr.ab.d_median)(pr.ba.d_median)(pr.ab.d_mean)(pr.ba.d_mean)(pr.ab.d_highest)(pr.ba.d_highest);
-  row(pr.ab.nvalid)(pr.ba.nvalid)(s.nub)(s.nna)(s.nfiltered);
+  row(entries_v[pr.a].rname)(entries_v[pr.b].rname)(s.d)(s.n);
+  row(pr.ab.d_median)(pr.ba.d_median)(pr.ab.d_mean)(pr.ba.d_mean)(pr.ab.d_max)(pr.ba.d_max);
+  row(pr.ab.nvalid)(pr.ba.nvalid);
   os << '\n';
 }
 
@@ -323,9 +324,14 @@ void DistSC::write_samples(std::ostream& os, const pair_t& pr, const vec<Sketch>
       const window_t& win = wins_v[wix];
       const mle_t& m = profile.windows_v[wix];
       tsv_row row(os);
-      row("gdiff")(name_a)(name_b)(win.qid)(win.start + 1)(win.end + query.get_k() - 1);
-      if (!query.is_canonical()) row(m.strand);
-      row(direction)(m.d)(lr_pvalue(m.lr_ub));
+      row(win.qid)(win.start + 1)(win.end + query.get_k() - 1);
+      if (!query.is_canonical()) {
+        if (m.strand == '.')
+          row("NA");
+        else
+          row(m.strand);
+      }
+      row(name_a)(name_b)(direction)(m.d)(lr_pvalue(m.lr_ub));
       os << '\n';
     }
   }
@@ -489,6 +495,7 @@ void DistSC::estimate_distances()
   vec<pair_t> pairs_v = plan_pairs();
 
   std::ostream& os = *output_stream;
+  set_output_precision(os);
   write_provenance(os);
   write_header(os, entries_v.front().file->get_config().canonical);
   if (pairs_v.empty()) {
@@ -500,11 +507,9 @@ void DistSC::estimate_distances()
   score_pairs(pool, targets_v, pairs_v);
 
   if (params.output_samples) {
-    set_precision(os, 5);
     for (const pair_t& pr : pairs_v)
       write_samples(os, pr, targets_v);
   } else {
-    set_precision(os, 8);
     for (const pair_t& pr : pairs_v)
       write_pair_line(os, pr);
   }

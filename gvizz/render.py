@@ -23,8 +23,9 @@ import numpy as np
 from .data import display_names
 
 GRAY = "#9aa4ae"
-TITLES = {"map": "Outlier intervals", "roll": "Local distance profile",
-          "dist": "Genome-wide distances", "samples": "Window distance samples"}
+TITLES = {"map": "Outlier intervals", "detect": "Detected intervals",
+          "roll": "Local distance profile", "dist": "Genome-wide distances",
+          "samples": "Window distance samples"}
 
 
 def label(key, names):
@@ -182,7 +183,7 @@ def samples_figure(report):
     names = display_names(name for key in ecdfs for name in key[:2])
     pairs = {}
     for key in ecdfs:
-        pairs.setdefault((*sorted(key[:2]), key[2]), []).append(key)
+        pairs.setdefault((*sorted(key[:2]), key[2] if len(key) > 2 else ""), []).append(key)
     if not pairs:
         fig, ax = plt.subplots(figsize=(8, 3), layout="constrained")
         ax.text(0.5, 0.5, "No distance estimates", transform=ax.transAxes, ha="center",
@@ -289,7 +290,7 @@ def figure(report, index=0):
                          "xtick.color": "#637382", "ytick.color": "#637382",
                          "axes.spines.top": False, "axes.spines.right": False,
                          "svg.fonttype": "none"})
-    if report.kind in {"map", "roll"}:
+    if report.kind in {"map", "detect", "roll"}:
         return positional_figure(report, index)
     return samples_figure(report) if report.kind == "samples" else distance_figure(report)
 
@@ -522,7 +523,7 @@ summary {{cursor:pointer;font-weight:600}} li {{margin:6px 0}} pre {{white-space
 <header><div class="kind">GVIZZ / {escape(report.kind.upper())}</div>
 <h1>{heading}</h1><p class="meta">{escape(table.path.name)} · {escape(report.title)}</p></header>
 '''
-    if report.kind in {"map", "roll"}:
+    if report.kind in {"map", "detect", "roll"}:
         import json
         payload = json.dumps(viewer_payload(report), separators=(",", ":")).replace("</", "<\\/")
         output.write_text(head + f'''<div class="toolbar"><button id="prev">◀</button><span id="seqname"></span>

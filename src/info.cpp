@@ -6,9 +6,18 @@
 #include "sketch.hpp"
 
 #include <ctime>
+#include <iomanip>
 #include <iostream>
 
 namespace {
+
+  constexpr int info_label_width = 30;
+
+  template<typename T>
+  void print_kv(std::ostream& os, const str& label, const T& value)
+  {
+    os << std::left << std::setw(info_label_width) << label << value << '\n';
+  }
 
   void print_sketch_info(std::ostream& os, const Container& file, uint32_t i)
   {
@@ -18,24 +27,24 @@ namespace {
     if (!ts_str.empty() && ts_str.back() == '\n') ts_str.pop_back();
 
     os << "\n[Sketch " << (i + 1) << "/" << file.size() << "]\n";
-    os << "  Name:             " << sk.get_rname() << "\n";
-    os << "  Date:             " << ts_str << "\n";
-    os << "  Genome length:    " << sk.get_ntotal_bp() << "\n";
-    os << "  # of valid bases:      " << sk.get_nvalid_bp() << "\n";
-    os << "  # of retained k-mers: " << sk.get_nkmers() << "\n";
-    os << "  Cardinality:              " << sk.get_card() << "\n";
-    os << "  Rho:              " << sk.get_rho() << "\n";
+    print_kv(os, "  Name:", sk.get_rname());
+    print_kv(os, "  Date:", ts_str);
+    print_kv(os, "  Genome length:", sk.get_ntotal_bp());
+    print_kv(os, "  # of valid bases:", sk.get_nvalid_bp());
+    print_kv(os, "  # of retained k-mers:", sk.get_nkmers());
+    print_kv(os, "  Cardinality:", sk.get_card());
+    print_kv(os, "  Rho:", sk.get_rho());
     if (!sk.get_spurious_v().empty()) {
       uint64_t sp_total = 0;
       for (uint64_t c : sk.get_spurious_v())
         sp_total += c;
-      os << "  Spurious survey:  " << sp_total << " k-mers\n";
+      print_kv(os, "  Spurious survey:", concat_msg(sp_total, " k-mers"));
     }
-    os << "  Nonempty buckets: " << sk.get_buckets().get_nnonempty() << "\n";
-    os << "  Windows:          " << sk.get_windows().wins_v.size() << "\n";
+    print_kv(os, "  Nonempty buckets:", sk.get_buckets().get_nnonempty());
+    print_kv(os, "  Windows:", sk.get_windows().wins_v.size());
     const scentry& e = file.get_entry(i);
-    os << "  Bucket bytes:     " << e.buckets_len << "\n";
-    os << "  Window bytes:     " << e.windows_len << "\n";
+    print_kv(os, "  Bucket bytes:", e.buckets_len);
+    print_kv(os, "  Window bytes:", e.windows_len);
   }
 
 } // namespace
@@ -50,20 +59,21 @@ void InfoSC::info()
   std::ostream* output_stream = &std::cout;
   open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
+  set_output_precision(os);
   write_provenance(os);
 
-  os << "File:               " << sketch_path.string() << "\n";
-  os << "Sketches:           " << file.size() << "\n";
-  os << "k (mer len):        " << static_cast<int>(cfg.k) << "\n";
-  os << "w (win len):        " << static_cast<int>(cfg.w) << "\n";
-  os << "h (LSH pos):        " << static_cast<int>(cfg.h) << "\n";
-  os << "canonical:          " << (cfg.canonical ? "true" : "false") << "\n";
-  os << "nrows:              " << cfg.nrows << "\n";
-  os << "frac:               " << cfg.frac << "\n";
-  os << "-l (window len):    " << cfg.tau << "\n";
-  os << "--sample-size:      " << cfg.sample_size << "\n";
-  os << "--keep-seq:         " << (cfg.keep_seq ? "true" : "false") << "\n";
-  os << "seed:               " << cfg.seed << "\n";
+  print_kv(os, "File:", sketch_path.string());
+  print_kv(os, "Sketches:", file.size());
+  print_kv(os, "k (mer length):", static_cast<int>(cfg.k));
+  print_kv(os, "w (minimizer window length):", static_cast<int>(cfg.w));
+  print_kv(os, "h (# of LSH positions):", static_cast<int>(cfg.h));
+  print_kv(os, "canonical:", cfg.canonical ? "true" : "false");
+  print_kv(os, "nrows:", cfg.nrows);
+  print_kv(os, "frac:", cfg.frac);
+  print_kv(os, "-l (window length):", cfg.tau);
+  print_kv(os, "--sample-size:", cfg.sample_size);
+  print_kv(os, "--keep-seq:", cfg.keep_seq ? "true" : "false");
+  print_kv(os, "seed:", cfg.seed);
 
   for (uint32_t i = 0; i < file.size(); ++i)
     print_sketch_info(os, file, i);

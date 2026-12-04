@@ -39,6 +39,7 @@ class TableTests(unittest.TestCase):
         base = ['seq', 'start', 'end', 'reference', 'd']
         self.assertEqual(detect_kind(base), 'roll')
         self.assertEqual(detect_kind(base + ['pi', 'side']), 'map')
+        self.assertEqual(detect_kind(base + ['threshold', 'side', 'p_tail']), 'detect')
         self.assertEqual(detect_kind(['seq', 'start', 'end', 'reference', 'd_fw', 'd_rc']), 'roll')
         self.assertEqual(detect_kind(['genome_a', 'genome_b', 'd']), 'dist')
         self.assertEqual(detect_kind(['genome_a', 'genome_b', 'd', 'seq', 'start', 'end', 'direction']), 'samples')
@@ -58,9 +59,9 @@ class TableTests(unittest.TestCase):
         self.assertEqual(report.data['sequences'][0]['extent'], (1, 10))
 
     def test_every_sequence_is_traversable_without_selection(self):
-        table = self.table('seq\tseq_len\tstart\tend\treference\td\tside\n'
-                           'long\t100000\t1\t10\tref\t0.2\tlow\n'
-                           'short\t1000\t100\t600\tref\t0.1\tlow\n')
+        table = self.table('seq\tstart\tend\tL\treference\td\tside\n'
+                           'long\t1\t10\t100000\tref\t0.2\tlow\n'
+                           'short\t100\t600\t1000\tref\t0.1\tlow\n')
         report = summarize(table, Selection())
         self.assertEqual([s['seq'] for s in report.data['sequences']], ['long', 'short'])
         self.assertTrue(any('arrow links' in note for note in report.notes))
@@ -78,10 +79,10 @@ class TableTests(unittest.TestCase):
     def test_map_tracks_keep_exact_intervals_and_gray_missing(self):
         from gvizz.render import figure, plt, GRAY
         from matplotlib.colors import to_rgba
-        table = self.table('seq\tseq_len\tstart\tend\treference\td\tside\n'
-                           'chr1\t1000\t1\t1000\tref\t0.2\tlow\n'
-                           'chr1\t1000\t201\t800\tref\t0.1\tlow\n'
-                           'chr1\t1000\t401\t600\tref\tNA\tlow\n')
+        table = self.table('seq\tstart\tend\tL\treference\td\tside\n'
+                           'chr1\t1\t1000\t1000\tref\t0.2\tlow\n'
+                           'chr1\t201\t800\t1000\tref\t0.1\tlow\n'
+                           'chr1\t401\t600\t1000\tref\tNA\tlow\n')
         report = summarize(table, Selection())
         self.assertEqual(report.data['sequences'][0]['tracks'][('ref', 'low')],
                          [(1, 1000, 0.2), (201, 800, 0.1), (401, 600, math.nan)])
@@ -101,19 +102,28 @@ class TableTests(unittest.TestCase):
         finally:
             plt.close(fig)
 
+    def test_detect_is_a_positional_kind(self):
+        table = self.table('seq\tstart\tend\tL\treference\tthreshold\tside\td\td_seq\tp_tail\n'
+                           'chr1\t1\t10\t1000\tref\t0.2\tlow\t0.1\t0.2\t0.01\n')
+        self.assertEqual(table.kind, 'detect')
+        report = summarize(table, Selection())
+        self.assertEqual(report.kind, 'detect')
+        tracks = report.data['sequences'][0]['tracks']
+        self.assertEqual(tracks[('ref', 'low')], [(1, 10, 0.1)])
+
     def test_lower_distance_is_drawn_on_top(self):
         from gvizz.render import draw_order
         ordered = draw_order([(1, 10, 0.5), (2, 8, 0.1), (3, 9, math.nan), (4, 7, 0.3)])
         self.assertEqual([seg[0] for seg in ordered], [1, 4, 2, 3])
 
     def test_map_strands_are_not_mixed(self):
-        table = self.table('seq\tstart\tend\treference\td\tside\tis_rc\n'
-                           'chr1\t1\t10\tref\t0.1\tlow\t0\n'
-                           'chr1\t1\t10\tref\t0.3\tlow\t1\n')
+        table = self.table('seq\tstart\tend\tL\treference\td\tside\tstrand\n'
+                           'chr1\t1\t10\t1000\tref\t0.1\tlow\t+\n'
+                           'chr1\t1\t10\t1000\tref\t0.3\tlow\t-\n')
         report = summarize(table, Selection())
         tracks = report.data['sequences'][0]['tracks']
         self.assertEqual(len(tracks), 2)
-        self.assertEqual(tracks[('ref', 'low', 'is_rc=0')], [(1, 10, 0.1)])
+        self.assertEqual(tracks[('ref', 'low', 'strand=+')], [(1, 10, 0.1)])
 
     def test_many_references_are_bounded_and_filterable(self):
         from gvizz.render import figure, plt
@@ -161,9 +171,9 @@ class TableTests(unittest.TestCase):
                            'a\tb\tchr1\t11\t20\tba\t0.2\n'
                            'a\tb\tchr1\t21\t30\tab\tNA\n')
         report = summarize(table, Selection())
-        np.testing.assert_allclose(report.data['ecdfs'][('a', 'b', 'gdiff')], [0.1])
-        np.testing.assert_allclose(report.data['ecdfs'][('b', 'a', 'gdiff')], [0.2])
-        self.assertEqual(report.data['missing'][('a', 'b', 'gdiff')], 1)
+        np.testing.assert_allclose(report.data['ecdfs'][('a', 'b')], [0.1])
+        np.testing.assert_allclose(report.data['ecdfs'][('b', 'a')], [0.2])
+        self.assertEqual(report.data['missing'][('a', 'b')], 1)
 
     def test_all_missing_samples_show_one_empty_panel(self):
         from gvizz.render import figure, plt
@@ -225,13 +235,13 @@ class TableTests(unittest.TestCase):
 class ModeTests(unittest.TestCase):
     """Interval tracks, overlays, annotations, filters, traversal, and report output."""
 
-    ROLL = ('seq\tstart\tend\treference\td\n'
-            'chr1\t1\t10\tref\t0.2\n'
-            'chr1\t11\t20\tref\t0.4\n')
-    MAP = ('seq\tseq_len\tstart\tend\treference\td\tside\tpi\tq_interval\n'
-           'chr1\t1000\t3\t8\tref\t0.1\tlow\t0.01\t0.02\n'
-           'chr1\t1000\t12\t18\tref\tNA\thigh\t0.001\tNA\n'
-           'chr1\t1000\t30\t40\tref\t0.3\tlow\t0.01\t0.4\n')
+    ROLL = ('seq\tstart\tend\tL\treference\td\n'
+            'chr1\t1\t10\t1000\tref\t0.2\n'
+            'chr1\t11\t20\t1000\tref\t0.4\n')
+    MAP = ('seq\tstart\tend\tL\treference\td\tside\tpi\tq_interval\n'
+           'chr1\t3\t8\t1000\tref\t0.1\tlow\t0.01\t0.02\n'
+           'chr1\t12\t18\t1000\tref\tNA\thigh\t0.001\tNA\n'
+           'chr1\t30\t40\t1000\tref\t0.3\tlow\t0.01\t0.4\n')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

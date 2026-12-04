@@ -278,7 +278,7 @@ if ! strip_comments "$WORK/map_th.tsv" | awk -F'\t' '
     th = $(col["threshold"]) + 0
     dn = $(col["d_null"]) + 0
     if (th != 0.02 && th != 0.3) bad = 1
-    else if ($(col["pi"]) != "nan") bad = 2
+    else if ($(col["pi"]) != "NA") bad = 2
     else if (th <= dn && $(col["side"]) != "low") bad = 3
     else if (th > dn && $(col["side"]) != "high") bad = 4
   }
@@ -325,8 +325,8 @@ fi
 [ ! -e "$WORK/empty_b.tsv" ] || fail "dist opened output before rejecting set B"
 
 # The summary header names the per-direction statistics.
-[ "$(strip_comments "$WORK/dist_pos.tsv" | head -n 1 | cut -f3-9)" = \
-  "$(printf 'd\td_median_ab\td_median_ba\td_mean_ab\td_mean_ba\td_highest_ab\td_highest_ba')" ] ||
+[ "$(strip_comments "$WORK/dist_pos.tsv" | head -n 1 | cut -f3-10)" = \
+  "$(printf 'd\tn\td_median_ab\td_median_ba\td_mean_ab\td_mean_ba\td_max_ab\td_max_ba')" ] ||
   fail "dist summary header changed"
 
 # -o must write exactly what stdout would.
@@ -337,9 +337,9 @@ cmp -s "$WORK/dist_pos.data" "$WORK/dist_o.data" || fail "dist -o differs from t
 # --output-samples switches to one line per sampled window.
 "$GDIFF" dist --output-samples "$sketch_a" "$sketch_b" > "$WORK/dist_samples.tsv" 2>/dev/null
 has_data "$WORK/dist_samples.tsv" || fail "dist --output-samples produced no output"
-[ "$(strip_comments "$WORK/dist_samples.tsv" | head -n 1 | cut -f1)" = "config" ] ||
+[ "$(strip_comments "$WORK/dist_samples.tsv" | head -n 1 | cut -f1)" = "seq" ] ||
   fail "dist --output-samples header changed"
-[ "$(strip_comments "$WORK/dist_samples.tsv" | head -n 1 | cut -f7)" = "direction" ] ||
+[ "$(strip_comments "$WORK/dist_samples.tsv" | head -n 1 | cut -f6)" = "direction" ] ||
   fail "dist --output-samples lost the direction column"
 # The sketch is canonical, so the samples carry no strand column.
 strip_comments "$WORK/dist_samples.tsv" | head -n 1 | grep -q "strand" &&
@@ -352,7 +352,7 @@ echo "=== Phase 6: roll ==="
 has_data "$WORK/roll.tsv" || fail "roll produced no output"
 [ "$(strip_comments "$WORK/roll.tsv" | head -n 1 | cut -f1)" = "seq" ] || fail "roll header changed"
 # The sketch is canonical, so the profile carries no strand column either.
-[ "$(strip_comments "$WORK/roll.tsv" | head -n 1 | awk -F'\t' '{ print NF }')" -eq 5 ] ||
+[ "$(strip_comments "$WORK/roll.tsv" | head -n 1 | awk -F'\t' '{ print NF }')" -eq 6 ] ||
   fail "roll kept a strand column for a canonical sketch"
 
 "$GDIFF" roll -l 100 -s 500 -o "$WORK/roll_o.tsv" \
@@ -425,8 +425,8 @@ echo "PASS: provenance header"
 echo "=== Phase 9: map output schema ==="
 # `map` names its columns so `gvizz.py` can find them by name instead of by position; the
 # strand-aware variant is not covered by the gt/ files above.
-EXPECT_AGNOSTIC="seq seq_len start end reference pi threshold side interval_len n_kmers d d_seq d_null delta d_min d_max d_floor d_ceiling n_at_floor n_at_ceiling p_interval q_interval p_gamma"
-EXPECT_AWARE="seq seq_len start end strand is_rc reference pi threshold side interval_len n_kmers d d_seq d_null delta d_min d_max d_floor d_ceiling n_at_floor n_at_ceiling p_interval q_interval p_gamma"
+EXPECT_AGNOSTIC="seq start end L reference pi threshold side interval_len n_kmers d d_seq d_null delta d_null_min d_null_max d_floor d_ceiling at_floor at_ceiling p_interval q_interval p_gamma"
+EXPECT_AWARE="seq start end L strand C reference pi threshold side interval_len n_kmers d d_seq d_null delta d_null_min d_null_max d_floor d_ceiling at_floor at_ceiling p_interval q_interval p_gamma"
 
 agnostic_header="$(strip_comments "$WORK/map_ref.tsv" | head -n 1 | tr '\t' ' ')"
 [ "$agnostic_header" = "$EXPECT_AGNOSTIC" ] || fail "strand-agnostic map header changed: $agnostic_header"
@@ -488,12 +488,12 @@ nrows="$(awk 'NR>1' "$WORK/nrun.data" | wc -l | tr -d ' ')"
 
 # A record may reach a few bases into the run - the k-mers overlapping its start are simply not
 # scored - but none may carry data on both sides of it, and none may leave the sequence.
-if ! awk -F'\t' 'NR>1 { if ($3 <= 19901 && $4 >= 20150) bad=1; if ($3 < 1 || $4 > $2) bad=2 } END { exit bad ? 1 : 0 }' \
+if ! awk -F'\t' 'NR>1 { if ($2 <= 19901 && $3 >= 20150) bad=1; if ($2 < 1 || $3 > $4) bad=2 } END { exit bad ? 1 : 0 }' \
   "$WORK/nrun.data"; then
   fail "a map record crossed the N run or left the sequence"
 fi
 # Both mutated blocks must be reported separately, one on each side of the run.
-awk -F'\t' 'NR>1 { if ($3 < 20001) left++; if ($3 > 20050) right++ } END { exit (left > 0 && right > 0) ? 0 : 1 }' \
+awk -F'\t' 'NR>1 { if ($2 < 20001) left++; if ($2 > 20050) right++ } END { exit (left > 0 && right > 0) ? 0 : 1 }' \
   "$WORK/nrun.data" || fail "the N run did not separate the two mutated blocks"
 # Same input, same output.
 nrun_map "$WORK/nrun2.tsv" || fail "the second N-run map failed"
@@ -548,10 +548,10 @@ detect_once() { # $1 = output file
 
 detect_once "$WORK/detect.tsv" || fail "detect failed"
 has_records "$WORK/detect.tsv" || fail "detect produced no records"
-grep -q '^# anchors	' "$WORK/detect.tsv" || fail "detect omitted the # anchors line"
+grep -q '^# bounds	' "$WORK/detect.tsv" || fail "detect omitted the # bounds line"
 grep -q '^# window_model	' "$WORK/detect.tsv" && fail "detect still reports a # window_model line"
 [ "$(strip_comments "$WORK/detect.tsv" | head -n 1)" = \
-  "$(printf 'seq\tseq_len\tstart\tend\treference\tthreshold\tside\td\td_seq\ttail')" ] ||
+  "$(printf 'seq\tstart\tend\tL\treference\tthreshold\tside\td\td_seq\tp_tail')" ] ||
   fail "detect header changed"
 
 # -o must write exactly what stdout would, and the run must be deterministic.
@@ -570,19 +570,19 @@ if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
   NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
   {
     if ($(col["threshold"]) == "NA") {
-      if ($(col["start"]) != 1 || $(col["end"]) != $(col["seq_len"])) bad = 1
+      if ($(col["start"]) != 1 || $(col["end"]) != $(col["L"])) bad = 1
       else if ($(col["side"]) != "low" && $(col["side"]) != "high") bad = 2
-      else if ($(col["tail"]) == "NA" ||
-               $(col["tail"]) + 0 < 0 || $(col["tail"]) + 0 > 1) bad = 3
+      else if ($(col["p_tail"]) == "NA" ||
+               $(col["p_tail"]) + 0 < 0 || $(col["p_tail"]) + 0 > 1) bad = 3
     } else {
       th = $(col["threshold"]) + 0
       ds = $(col["d_seq"]) + 0
       if (th != 0.02 && th != 0.3) bad = 4
       else if (th <= ds && $(col["side"]) != "low") bad = 5
       else if (th > ds && $(col["side"]) != "high") bad = 6
-      else if ($(col["start"]) < 1 || $(col["end"]) > $(col["seq_len"])) bad = 7
-      else if ($(col["tail"]) != "NA" &&
-               ($(col["tail"]) + 0 < 0 || $(col["tail"]) + 0 > 1)) bad = 8
+      else if ($(col["start"]) < 1 || $(col["end"]) > $(col["L"])) bad = 7
+      else if ($(col["p_tail"]) != "NA" &&
+               ($(col["p_tail"]) + 0 < 0 || $(col["p_tail"]) + 0 > 1)) bad = 8
     }
   }
   END { exit bad ? 1 : 0 }'; then

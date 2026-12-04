@@ -47,14 +47,14 @@ static const std::string GENOMES_DIR = TEST_DIR + "genomes/";
 static const std::string SKETCHES_DIR_A = test_util::path("sketches-saware").string() + "/";
 static const std::string SKETCHES_DIR_B = test_util::path("sketches-sagnostic").string() + "/";
 
-// Canonical output: seq seq_len start end reference pi threshold side
-// interval_len n_kmers d d_seq d_null delta d_min d_max d_floor d_ceiling
-// n_at_floor n_at_ceiling p_interval q_interval p_gamma
+// Canonical output: seq start end L reference pi threshold side
+// interval_len n_kmers d d_seq d_null delta d_null_min d_null_max d_floor d_ceiling
+// at_floor at_ceiling p_interval q_interval p_gamma
 static constexpr int k_ag_cols = 23;
 static constexpr int k_ag_tabs = 22;
-static constexpr int k_ag_len = 1;
-static constexpr int k_ag_start = 2;
-static constexpr int k_ag_end = 3;
+static constexpr int k_ag_start = 1;
+static constexpr int k_ag_end = 2;
+static constexpr int k_ag_len = 3;
 static constexpr int k_ag_ref = 4;
 static constexpr int k_ag_pi = 5;
 static constexpr int k_ag_threshold = 6;
@@ -65,12 +65,12 @@ static constexpr int k_ag_delta = 13;
 static constexpr int k_ag_pvalue = 20;
 static constexpr int k_ag_qvalue = 21;
 static constexpr int k_ag_pgamma = 22;
-// Strand-aware output inserts strand and is_rc after end.
+// Strand-aware output inserts strand and C after L.
 static constexpr int k_sa_cols = 25;
 static constexpr int k_sa_tabs = 24;
-static constexpr int k_sa_len = 1;
-static constexpr int k_sa_start = 2;
-static constexpr int k_sa_end = 3;
+static constexpr int k_sa_start = 1;
+static constexpr int k_sa_end = 2;
+static constexpr int k_sa_len = 3;
 static constexpr int k_sa_strand = 4;
 static constexpr int k_sa_rc = 5;
 static constexpr int k_sa_ref = 6;
@@ -503,9 +503,10 @@ TEST_CASE("a reference with too small a background sample is skipped and says wh
   CHECK(without_comments(raw).empty());
   const auto skipped = comment_rows(raw, "skipped");
   REQUIRE(skipped.size() == 1);
-  REQUIRE(skipped[0].size() == 3); // skipped, reference, reason
+  REQUIRE(skipped[0].size() == 4); // skipped, reference, query, reason
   CHECK(skipped[0][1].find("G000341695") != std::string::npos);
-  CHECK(skipped[0][2].find("at least") != std::string::npos);
+  CHECK(skipped[0][2] == "-");
+  CHECK(skipped[0][3].find("at least") != std::string::npos);
   CHECK(comment_rows(raw, "threshold").empty());
 }
 

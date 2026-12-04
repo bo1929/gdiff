@@ -12,6 +12,7 @@ ALIASES = {
     "query_id": "seq", "qid": "seq", "ref_id": "reference",
     "interval_start": "start", "interval_end": "end", "dist": "d",
     "chrom": "seq", "chromosome": "seq", "contig": "seq",
+    "seq_len": "l", "seq_length": "l", "seqlen": "l",
 }
 MISSING = {"", ".", "na", "n/a", "nan", "-nan", "inf", "-inf"}
 MAX_SERIES = 12
@@ -28,11 +29,13 @@ def detect_kind(columns):
             return "samples"
         return "dist"
     if {"seq", "start", "end", "reference"} <= cols:
+        if "p_tail" in cols:
+            return "detect"
         if "d" in cols and cols & {"side", "pi", "threshold"}:
             return "map"
         if "d" in cols or {"d_fw", "d_rc"} <= cols:
             return "roll"
-    raise ValueError("Unrecognized header; expected map, roll, dist, or dist --output-samples columns")
+    raise ValueError("Unrecognized header; expected map, detect, roll, dist, or dist --output-samples columns")
 
 
 def number(value):
@@ -83,7 +86,7 @@ class Table:
                     if len(fields) != len(self.columns):
                         raise ValueError(f"expected {len(self.columns)} fields, found {len(fields)}")
                     row = dict(zip(self.columns, fields))
-                    for name in ("d", "d_fw", "d_rc", "pi", "q_interval"):
+                    for name in ("d", "d_fw", "d_rc", "pi", "q_interval", "p_tail", "p_ceiling"):
                         if name in row:
                             row[name] = number(row[name])
                     if self.kind != "dist":
@@ -91,10 +94,10 @@ class Table:
                             row[name] = int(row[name])
                         if row["start"] < 1 or row["end"] < row["start"]:
                             raise ValueError("coordinates must be 1-based with end >= start")
-                        if "seq_len" in row:
-                            row["seq_len"] = int(row["seq_len"])
-                            if row["seq_len"] < row["end"]:
-                                raise ValueError("end exceeds seq_len")
+                        if "l" in row:
+                            row["l"] = int(row["l"])
+                            if row["l"] < row["end"]:
+                                raise ValueError("end exceeds L")
                         if not row["seq"]:
                             raise ValueError("empty sequence name")
                     names = ("genome_a", "genome_b") if self.kind in {"dist", "samples"} else ("reference",)
@@ -123,10 +126,13 @@ def series(row, kind):
         a, b = row["genome_a"], row["genome_b"]
         if row["direction"] == "ba":
             a, b = b, a
-        return [((a, b, row.get("config", "gdiff")), row["d"])]
-    key = (row["reference"], row.get("side", "intervals") if kind == "map" else "")
-    if kind == "map" and "is_rc" in row:
-        key += (f"is_rc={row['is_rc']}",)
+        return [((a, b), row["d"])]
+    key = (row["reference"], row.get("side", "intervals") if kind in {"map", "detect"} else "")
+    if kind in {"map", "detect"}:
+        if "strand" in row:
+            key += (f"strand={row['strand']}",)
+        elif "is_rc" in row:
+            key += (f"is_rc={row['is_rc']}",)
     return [(key, row["d"])]
 
 
@@ -179,7 +185,7 @@ def inspect(table, selection):
             values = [(None, row["d"])]
         else:
             seq = row["seq"]
-            overview.lengths[seq] = max(overview.lengths.get(seq, 0), row.get("seq_len", row["end"]))
+            overview.lengths[seq] = max(overview.lengths.get(seq, 0), row.get("l", row["end"]))
             values = series(row, table.kind)
             span = row["end"] - row["start"] + 1
             overview.span[seq] = max(overview.span.get(seq, 0), span)

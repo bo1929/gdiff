@@ -232,30 +232,33 @@ namespace {
     vec<seq_scan_t> seq_scans_v;
   };
 
-  std::optional<uint64_t> query_enmers(const qseq_t& query, uint32_t k, const detect_opts& opts, uint64_t tau_eff)
+  struct query_enmers_t
+  {
+    std::optional<uint64_t> enmers;
+    str reason;
+  };
+
+  query_enmers_t query_enmers(const qseq_t& query, uint32_t k, const detect_opts& opts, uint64_t tau_eff)
   {
     const uint64_t length = query.seq.size();
     if (length < k) {
-      warn_msg("query ", query.qid, ": skipped, shorter than the k-mer length (len=", length, ", k=", k, ")");
-      return std::nullopt;
+      const str reason = concat_msg("shorter than the k-mer length (len=", length, ", k=", k, ")");
+      warn_msg("query ", query.qid, ": skipped, ", reason);
+      return {std::nullopt, reason};
     }
     const uint64_t enmers = length - k + 1;
     const uint64_t nbins = ceil_bins(enmers, opts.bin_shift);
     if (nbins < 2) {
-      warn_msg("query ",
-               query.qid,
-               ": skipped, fewer than two bins (len=",
-               length,
-               ", bin size=",
-               uint64_t(1) << opts.bin_shift,
-               ")");
-      return std::nullopt;
+      const str reason = concat_msg("fewer than two bins (len=", length, ", bin size=", uint64_t(1) << opts.bin_shift, ")");
+      warn_msg("query ", query.qid, ": skipped, ", reason);
+      return {std::nullopt, reason};
     }
     if (tau_eff > nbins) {
-      warn_msg("query ", query.qid, ": skipped, -l exceeds the query; no interval of that length fits");
-      return std::nullopt;
+      const str reason = "-l exceeds the query; no interval of that length fits";
+      warn_msg("query ", query.qid, ": skipped, ", reason);
+      return {std::nullopt, reason};
     }
-    return enmers;
+    return {enmers, {}};
   }
 
   bool needs_tail(const vec<detection_t>& detections_v, bool rc)
@@ -276,25 +279,18 @@ namespace {
   void write_header(std::ostream& os, bool canonical)
   {
     tsv_row row(os);
-    row("seq")("seq_len")("start")("end");
-    if (!canonical) row("strand");
-    row("reference")("threshold")("side")("d")("d_seq")("tail");
+    row("seq")("start")("end")("L");
+    if (!canonical) row("strand")("C");
+    row("reference")("threshold")("side")("d")("d_seq")("p_tail");
     os << '\n';
   }
 
-  void write_anchor(std::ostream& os, const reference_t& ref)
+  // The estimable model bounds for this reference: the floor (all matches) and the ceiling
+  // (one hit at --hdist-th, everything else a miss).
+  void write_bounds(std::ostream& os, const reference_t& ref)
   {
-    os << "# anchors\t" << ref.sketch.get_rname() << '\t';
-    if (std::isfinite(ref.d_floor))
-      os << ref.d_floor;
-    else
-      os << "NA";
-    os << '\t';
-    if (std::isfinite(ref.d_ceiling))
-      os << ref.d_ceiling;
-    else
-      os << "NA";
-    os << '\n';
+    meta_row meta(os, "bounds", ref.sketch.get_rname());
+    meta.value(ref.d_floor).value(ref.d_ceiling);
   }
 
   void warn_tail(const str& rname, const bmodel_t& model, bool needed)
@@ -404,12 +400,13 @@ namespace {
 
     const interval_t coords = bins_to_coord(di.bins, bin_shift, query.enmers, k);
     tsv_row row(os);
-    row(query.qid)(query.len)(coords.a)(coords.b);
+    row(query.qid)(coords.a)(coords.b)(query.len);
     if (!canonical) {
-      str strand_text(1, di.strand);
-      strand_text += '/';
-      strand_text += di.rc ? '-' : '+';
-      row(strand_text);
+      row(di.rc ? '-' : '+');
+      if (di.strand == '.')
+        row("NA");
+      else
+        row(di.strand == '+' ? 1u : 0u);
     }
     row(ref.sketch.get_rname())(di.distance)(side_name(di.side));
     put_num(row, di.d);
@@ -451,12 +448,10 @@ namespace {
       if (!std::isfinite(tail) || tail < 0.0 || tail > 1.0 || tail > tail_prob) continue;
 
       tsv_row row(os);
-      row(query.qid)(query.len)(1)(query.len);
+      row(query.qid)(1)(query.len)(query.len);
       if (!canonical) {
-        str strand_text(1, rc ? '-' : '+');
-        strand_text += '/';
-        strand_text += rc ? '-' : '+';
-        row(strand_text);
+        row(rc ? '-' : '+');
+        row(1u); // the selected strand is the closer one
       }
       row(ref.sketch.get_rname())("NA")(side_name(s));
       put_num(row, d);
@@ -478,7 +473,7 @@ namespace {
     const bmodel_t model_fw = ref.values_fw.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
     const bmodel_t model_rc =
       canonical ? bmodel_t{} : ref.values_rc.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
-    write_anchor(os, ref);
+    write_bounds(os, ref);
     warn_tail(ref.sketch.get_rname(), model_fw, needs_tail(ref.detections_v, false));
     if (!canonical) warn_tail(ref.sketch.get_rname(), model_rc, needs_tail(ref.detections_v, true));
 
@@ -719,6 +714,7 @@ void DetectSC::detect()
   vec<packed_seq_t> packed_v;
   vec<query_info_t> queries_v;
   vec<uint64_t> phases_v;
+  vec<std::pair<str, str>> skipped_v;
   uint64_t nskip = 0;
   {
     QSeq qs(query_path);
@@ -727,17 +723,18 @@ void DetectSC::detect()
       qs.clear();
       is_contd = qs.read_next_batch();
       for (const qseq_t& query : qs.get_batch_v()) {
-        const std::optional<uint64_t> enmers = query_enmers(query, k, params, tau_eff);
-        if (!enmers) {
+        const query_enmers_t enmers = query_enmers(query, k, params, tau_eff);
+        if (!enmers.enmers) {
           ++nskip;
+          skipped_v.push_back({query.qid, enmers.reason});
           continue;
         }
         packed_seq_t packed;
         pack_sequence(query.seq.data(), query.seq.size(), packed);
-        packed.enmers = *enmers;
+        packed.enmers = *enmers.enmers;
         build_skip_bins(packed, k, params.bin_shift);
         packed_v.push_back(std::move(packed));
-        queries_v.push_back({query.qid, query.seq.size(), *enmers});
+        queries_v.push_back({query.qid, query.seq.size(), *enmers.enmers});
         phases_v.push_back(phase_pick(phase_rng));
       }
     }
@@ -759,9 +756,13 @@ void DetectSC::detect()
            batch_size);
   open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
-  set_precision(os, 5);
+  set_output_precision(os);
   write_provenance(os);
   write_header(os, canonical);
+  for (const auto& [qid, reason] : skipped_v) {
+    meta_row meta(os, "skipped", "-");
+    meta.value(qid).value(reason);
+  }
 
   uint64_t ndetection = 0;
   for (uint32_t r0 = 0; r0 < file.size(); r0 += batch_size) {

@@ -33,6 +33,8 @@ The [demo walkthrough](demo/) introduces `sketch`, `dist`, `roll`, and `map` wit
 
 Text reports go to stdout by default. Use `-o FILE` to save a report or `-o -` for stdout.
 
+Text tables are tab-separated with a header row; comment lines start with `#` and are ignored by parsers. Coordinates are 1-based and inclusive. Missing values are `NA`; numbers use five significant digits. Every text report starts with two provenance lines (`# invocation:`, `# version:`). All other metadata lines share `# kind<TAB>reference<TAB>values...`; a global line uses `-` as its reference. Positional tables start with `seq start end L`, where `L` is the source sequence length; `dist --output-samples` is the one positional table without `L`. In strand-aware interval tables, `strand` is the absolute orientation (`+`/`-`) and `C` is `1` when that strand is the query's closer strand, `0` otherwise, and `NA` when the sequence-level comparison is unavailable.
+
 ### Sketch a reference
 
 ```bash
@@ -61,7 +63,7 @@ gdiff dist ref_A.gds ref_B.gds --output-samples -o samples.tsv
 
 Two sets compare every sketch in A against every sketch in B. Omitting B compares all pairs within A. Each sketch needs sampled windows. `--list-a` and `--list-b` accept lists of container paths. A positional container fills the next set without a list.
 
-The default output has one row per pair: the reconciled distance `d`; the unfiltered median, mean and highest window distance per direction (`d_median_ab`, `d_median_ba`, `d_mean_ab`, ...); and window counts.
+The default output has one row per pair: the reconciled distance `d`; the number of windows behind that mean (`n`); the unfiltered median, mean and maximum window distance per direction (`d_median_ab`, `d_median_ba`, `d_max_ab`, ...); and the number of windows with a valid distance in each direction (`n_ab`, `n_ba`). `n_ab` and `n_ba` count windows before the likelihood-ratio filter; `n` is the number of reconciled windows actually used for `d`.
 `--output-samples` reports individual windows in both directions.
 Distance is on the `1 - ANI/100` scale.
 
@@ -80,7 +82,7 @@ Make sure to use multi-threading if you have resources available.
 gdiff map query.fasta reference.gds -l 500 -o intervals.tsv
 ```
 
-`-l 500` sets the minimum interval and background window in k-mers. Lengths round up to whole bins of `2^b` k-mers for `-b b` and must span at least two bins. gdiff samples query windows against each reference and fits a gamma background with a point mass at the distance floor. If the fit is rejected, gdiff skips the reference and writes `# skipped<TAB>reference<TAB>reason`.
+`-l 500` sets the minimum interval and background window in k-mers. Lengths round up to whole bins of `2^b` k-mers for `-b b` and must span at least two bins. gdiff samples query windows against each reference and fits a gamma background with a point mass at the distance floor. If the fit is rejected, gdiff skips the reference and writes `# skipped<TAB>reference<TAB>query<TAB>reason` (the query field is `-` for a reference-level skip).
 
 Each level `pi` is a one-sided tail probability: it places a lower threshold at the `pi` quantile and an upper threshold at the `1 - pi` quantile of the fitted background (no division by 2). The default levels are `0.01 0.001 0.0001`; smaller levels select more extreme tails. To use more permissive levels or sample more background windows:
 
@@ -93,7 +95,10 @@ For the stringent default levels, `--sample-size 1000` provides more background 
 ```
 # threshold<TAB>reference<TAB>low|high<TAB>distance<TAB>pi
 # dropped<TAB>reference<TAB>low|high<TAB>distance<TAB>pi<TAB>reason
+# skipped<TAB>reference<TAB>query<TAB>reason
 ```
+
+Every metadata line has the same shape: `# kind<TAB>reference<TAB>values...`. A line that applies to the whole table uses `-` as its reference.
 
 To skip threshold detection entirely, give distance cutoffs directly:
 
@@ -101,6 +106,14 @@ To skip threshold detection entirely, give distance cutoffs directly:
 gdiff map query.fasta reference.gds -l 500 --thresholds 0.02 0.3 -o intervals.tsv
 ```
 
-Each cutoff becomes one lane, up to eight. `--thresholds` excludes `--levels`. gdiff still samples the background for `d_null` and the p-value columns, and reports `nan` for `pi`. Cutoffs must lie strictly between `1e-7` and `0.4999999`. gdiff warns when a cutoff is at or below the estimable floor or above `d_ceiling`.
+Each cutoff becomes one lane, up to eight. `--thresholds` excludes `--levels`. gdiff still samples the background for `d_null` and the p-value columns, and reports `NA` for `pi`. Cutoffs must lie strictly between `1e-7` and `0.4999999`. gdiff warns when a cutoff is at or below the estimable floor or above `d_ceiling`.
 
 On each side, the most extreme level claims intervals first; later levels search the remaining gaps. Use `--independent-levels` to enumerate each level separately, allowing overlapping calls. A container with multiple references produces results for each reference.
+
+### Detect interval and whole-sequence outliers
+
+```bash
+gdiff detect query.fasta reference.gds -l 500 --thresholds 0.02 0.3 -o detect.tsv
+```
+
+`-l` sets the minimum interval length. `--thresholds` uses explicit cutoffs; without it, `--probes` and `--probe-stretch` place automatic thresholds. `--tail-prob` filters rows by the fitted tail probability. Each reference writes `# bounds<TAB>reference<TAB>floor<TAB>ceiling` before its rows; those are the estimable model bounds. A whole-sequence call uses `threshold = NA`, `start = 1`, `end = L`, and reports the sequence-level distance and tail. `gvizz` recognizes `detect` tables as their own kind.

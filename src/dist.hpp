@@ -26,7 +26,7 @@ struct profile_t
   vec<mle_t> windows_v;
   double d_median = nanx();
   double d_mean = nanx();
-  double d_highest = nanx();
+  double d_max = nanx();
   uint64_t nvalid = 0; // windows with a distance
 };
 
@@ -37,6 +37,7 @@ struct summary_t
 {
   double d = nanx();      // reported estimate
   vec<double> d_v;        // distances behind `d`
+  uint64_t n = 0;         // number of windows behind `d`
   uint64_t nna = 0;       // ranks without a distance estimate
   uint64_t nub = 0;       // windows whose likelihood-ratio statistic is zero
   uint64_t nfiltered = 0; // windows rejected by the likelihood-ratio filter

@@ -79,7 +79,7 @@ namespace {
     return out;
   }
 
-  double as_double(const std::string& s) { return std::stod(s); }
+  double as_double(const std::string& s) { return s == "NA" ? std::nan("") : std::stod(s); }
 
 } // namespace
 
@@ -95,16 +95,17 @@ TEST_SUITE("roll")
     // k defaults to 23, so a window of 100 k-mers spans 100 + 23 - 1 = 122 bases.
     const auto stepped = roll_lines(fa, skc, "-l 100 -s 50");
     REQUIRE_FALSE(stepped.empty());
-    CHECK(stepped[0] == "seq\tstart\tend\treference\td");
+    CHECK(stepped[0] == "seq\tstart\tend\tL\treference\td");
     CHECK(stepped.size() == 1 + 78); // (enmers - tau) / step + 1 = (3974 - 100) / 50 + 1
 
     const auto first = fields(stepped[1]);
-    REQUIRE(first.size() == 5);
+    REQUIRE(first.size() == 6);
     CHECK(first[0] == "roll_geom");
     CHECK(first[1] == "1");
     CHECK(first[2] == "122");
-    CHECK(first[3] == "roll_geom.fa");
-    CHECK(as_double(first[4]) < 1e-6); // self-match
+    CHECK(first[3] == "4000");
+    CHECK(first[4] == "roll_geom.fa");
+    CHECK(as_double(first[5]) < 1e-6); // self-match
 
     const auto second = fields(stepped[2]);
     CHECK(second[1] == "51");
@@ -125,7 +126,7 @@ TEST_SUITE("roll")
 
     const auto lines = roll_lines(fa, skc, "-l 100 -s 500");
     REQUIRE_FALSE(lines.empty());
-    CHECK(lines[0] == "seq\tstart\tend\treference\td_fw\td_rc");
+    CHECK(lines[0] == "seq\tstart\tend\tL\treference\td_fw\td_rc");
     CHECK(lines.size() == 1 + 8); // (3974 - 100) / 500 + 1
 
     // A forward query matches the forward strand only; its reverse complement is the mirror.
@@ -136,16 +137,16 @@ TEST_SUITE("roll")
 
     const auto fwd = fields(lines[1]);
     const auto rev = fields(rc_lines[1]);
-    REQUIRE(fwd.size() == 6);
-    REQUIRE(rev.size() == 6);
+    REQUIRE(fwd.size() == 7);
+    REQUIRE(rev.size() == 7);
     CHECK(fwd[0] == "roll_aware");
     CHECK(rev[0] == "roll_aware_rc");
-    CHECK(fwd[3] == "roll_aware.fa"); // no strand column here, so reference is field 3
+    CHECK(fwd[4] == "roll_aware.fa"); // no strand column here, so reference is field 4
 
-    CHECK(as_double(fwd[4]) < 1e-6);      // forward query -> d_fw
-    CHECK_FALSE(as_double(fwd[5]) < 1e-6); //     and not d_rc
-    CHECK(as_double(rev[5]) < 1e-6);      // reverse-complement query -> d_rc
-    CHECK_FALSE(as_double(rev[4]) < 1e-6); //     and not d_fw
+    CHECK(as_double(fwd[5]) < 1e-6);      // forward query -> d_fw
+    CHECK_FALSE(as_double(fwd[6]) < 1e-6); //     and not d_rc
+    CHECK(as_double(rev[6]) < 1e-6);      // reverse-complement query -> d_rc
+    CHECK_FALSE(as_double(rev[5]) < 1e-6); //     and not d_fw
   }
 
   TEST_CASE("roll -o writes exactly the stdout report" * doctest::skip(!gdiff_available()))
@@ -182,7 +183,7 @@ TEST_SUITE("roll")
     for (size_t i = 0; i < strict.size(); ++i) {
       const auto a = fields(strict[i]);
       const auto b = fields(loose[i]);
-      REQUIRE(a.size() == 5);
+      REQUIRE(a.size() == 6);
       CHECK(a[1] == b[1]); // start
       CHECK(a[2] == b[2]); // end
     }

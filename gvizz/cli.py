@@ -9,7 +9,7 @@ from .data import Selection, Table, read_annotations
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Static, offline plots of gdiff map, roll, dist, and sampled distances.")
+        description="Static, offline plots of gdiff map, detect, roll, dist, and sampled distances.")
     parser.add_argument("input", type=Path, nargs="+",
                         help="gdiff TSV or TSV.gz; an optional second positional file adds its "
                              "tracks to the same position axis (map over roll, or roll over map)")
@@ -33,11 +33,11 @@ def main(argv=None):
         from .render import write_report
         table = Table(args.input[0])
         overlay = Table(args.input[1]) if len(args.input) == 2 else None
-        if table.kind in {"map", "roll"} and not args.seq and output.suffix.lower() != ".html":
+        if table.kind in {"map", "detect", "roll"} and not args.seq and output.suffix.lower() != ".html":
             parser.error("PNG/SVG output needs --seq; the HTML report traverses every "
                          "sequence with arrow links")
-        if overlay is not None and {table.kind, overlay.kind} - {"map", "roll"}:
-            raise ValueError("overlay inputs must be map or roll outputs")
+        if overlay is not None and {table.kind, overlay.kind} - {"map", "detect", "roll"}:
+            raise ValueError("overlay inputs must be map, detect, or roll outputs")
         if table.kind == "dist" and args.seq:
             raise ValueError("--seq applies to positional or sampled-window output")
         selection = Selection(args.seq)

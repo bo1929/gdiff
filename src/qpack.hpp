@@ -12,8 +12,8 @@ struct packed_seq_t
 {
   uint64_t len = 0;
   uint64_t enmers = 0;
-  vec<uint64_t> bases; // four bases per uint64_t, low bits first
-  vec<uint64_t> nbits; // one ambiguity bit per base
+  vec<uint64_t> bases;     // four bases per uint64_t, low bits first
+  vec<uint64_t> nbits;     // one ambiguity bit per base
   vec<uint32_t> skip_bins; // bins after a long ambiguous run, for IntExt::skip_mer
 };
 

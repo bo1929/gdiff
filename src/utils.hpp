@@ -4,6 +4,7 @@
 #include "CLI11.hpp"
 #include "msg.hpp"
 #include "types.hpp"
+#include <cmath>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -12,9 +13,11 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
-inline constexpr const char* gdiff_version = "v0.7.0";
+inline constexpr const char* gdiff_version = "v0.8.0";
+inline constexpr int output_precision = 5;
 
 inline str invocation;
 
@@ -29,6 +32,25 @@ inline void write_provenance(std::ostream& os)
 
 inline void set_precision(std::ostream& stream, int precision) { stream << std::setprecision(precision); }
 
+inline void set_output_precision(std::ostream& stream) { set_precision(stream, output_precision); }
+
+inline void write_num(std::ostream& os, double value)
+{
+  if (std::isfinite(value)) {
+    os << value;
+  } else {
+    os << "NA";
+  }
+}
+
+inline str sanitize_field(const str& value)
+{
+  str out = value;
+  for (char& c : out)
+    if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+  return out;
+}
+
 class tsv_row
 { // The caller ends the line.
 public:
@@ -41,7 +63,13 @@ public:
   tsv_row& operator()(const T& value)
   {
     if (nfields++ > 0) os << '\t';
-    os << value;
+    if constexpr (std::is_floating_point_v<T>) {
+      write_num(os, static_cast<double>(value));
+    } else if constexpr (std::is_same_v<std::decay_t<T>, str>) {
+      os << sanitize_field(value);
+    } else {
+      os << value;
+    }
     return *this;
   }
 
@@ -57,6 +85,38 @@ inline std::ostream& write_tsv(std::ostream& os, const Args&... args)
   (row(args), ...);
   return os;
 }
+
+class meta_row
+{
+public:
+  meta_row(std::ostream& os, const str& kind, const str& reference)
+    : os(os)
+  {
+    os << "# " << sanitize_field(kind) << '\t' << sanitize_field(reference);
+  }
+
+  meta_row(const meta_row&) = delete;
+  meta_row& operator=(const meta_row&) = delete;
+
+  template<typename T>
+  meta_row& value(const T& v)
+  {
+    os << '\t';
+    if constexpr (std::is_floating_point_v<T>) {
+      write_num(os, static_cast<double>(v));
+    } else if constexpr (std::is_arithmetic_v<T>) {
+      os << v;
+    } else {
+      os << sanitize_field(concat_msg(v));
+    }
+    return *this;
+  }
+
+  ~meta_row() { os << '\n'; }
+
+private:
+  std::ostream& os;
+};
 
 inline bool parse_input_entry(const str& line, str& name, std::filesystem::path& path)
 {

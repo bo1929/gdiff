@@ -48,7 +48,7 @@ def _rank(keys, spans):
 def summarize(table, selection, overlay=None, annotations=None, heading=None):
     overview = inspect(table, selection)
     notes = []
-    if table.kind in {"map", "roll"}:
+    if table.kind in {"map", "detect", "roll"}:
         # No implicit sequence choice: every sequence becomes a traversable
         # section of the report; --seq restricts the report to one.
         seqs = [selection.sequence] if selection.sequence else list(overview.lengths)

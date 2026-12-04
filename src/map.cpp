@@ -71,15 +71,14 @@ namespace {
     }
   };
 
-  // The strand columns exist only for strand-aware sketches; `write_call` keeps this column order.
   inline void write_map_header(std::ostream& sout, bool canonical)
   {
     tsv_row row(sout);
-    row("seq")("seq_len")("start")("end");
-    if (!canonical) row("strand")("is_rc");
+    row("seq")("start")("end")("L");
+    if (!canonical) row("strand")("C");
     row("reference")("pi")("threshold")("side")("interval_len")("n_kmers");
-    row("d")("d_seq")("d_null")("delta")("d_min")("d_max")("d_floor")("d_ceiling");
-    row("n_at_floor")("n_at_ceiling")("p_interval")("q_interval")("p_gamma");
+    row("d")("d_seq")("d_null")("delta")("d_null_min")("d_null_max")("d_floor")("d_ceiling");
+    row("at_floor")("at_ceiling")("p_interval")("q_interval")("p_gamma");
     sout << std::endl;
   }
 }
@@ -373,28 +372,25 @@ void IntMap::score_intervals(ext_t& ext,
   }
 }
 
-// A skipped reference leaves one comment line in the output beside the stderr warning, so an empty
-// result is never mistaken for "no outliers": `# skipped<TAB>reference<TAB>reason`.
 void IntMap::report_skip(std::ostream& sout, const str& rname, const str& why) const
 {
   warn_msg(rname, ": skipped, ", why);
-  sout << "# skipped\t" << rname << '\t' << why << '\n';
+  meta_row meta(sout, "skipped", rname);
+  meta.value("-").value(why);
 }
 
-// The thresholds a reference was scanned with, one comment line each, then the levels that lost a
-// threshold: `# threshold<TAB>reference<TAB>side<TAB>distance<TAB>pi` (pi is nan under
-// --thresholds) and `# dropped<TAB>reference<TAB>side<TAB>distance<TAB>pi<TAB>reason`.
 void IntMap::report_lanes(std::ostream& sout, const str& rname, const vec<lane_drop_t>& drops_v) const
 {
-  for (const auto& threshold : bg.thresholds_v)
-    sout << "# threshold\t" << rname << '\t' << (threshold.distance <= bg.d_null ? "low" : "high") << '\t'
-         << threshold.distance << '\t' << threshold.pi << '\n';
-  for (const lane_drop_t& d : drops_v)
-    sout << "# dropped\t" << rname << '\t' << (d.low ? "low" : "high") << '\t' << d.distance << '\t' << d.pi << '\t'
-         << d.reason << '\n';
+  for (const auto& threshold : bg.thresholds_v) {
+    meta_row meta(sout, "threshold", rname);
+    meta.value(threshold.distance <= bg.d_null ? "low" : "high").value(threshold.distance).value(threshold.pi);
+  }
+  for (const lane_drop_t& d : drops_v) {
+    meta_row meta(sout, "dropped", rname);
+    meta.value(d.low ? "low" : "high").value(d.distance).value(d.pi).value(d.reason);
+  }
 }
 
-// Warn about kept lanes the estimator cannot reach: at or below the floor, or above the ceiling.
 void IntMap::warn_unresolvable_lanes(const str& rname) const
 {
   for (const auto& threshold : bg.thresholds_v) {
@@ -467,8 +463,14 @@ void IntMap::write_call(std::ostream& sout, const str& rname, const record_t& r)
   tsv_row row(sout);
   const auto& query = batch_v[r.bix];
   const auto& threshold = bg.thresholds_v[r.th_ix];
-  row(query.qid)(query.seq.size())(r.seq_iv.a)(r.seq_iv.b);
-  if (!sketch_canonical) row(r.strand)(static_cast<uint32_t>(r.is_rc));
+  row(query.qid)(r.seq_iv.a)(r.seq_iv.b)(query.seq.size());
+  if (!sketch_canonical) {
+    row(r.is_rc ? '-' : '+');
+    if (r.strand == '.')
+      row("NA");
+    else
+      row(r.strand == '+' ? 1u : 0u);
+  }
   row(rname)(threshold.pi)(threshold.distance)(is_high_side(threshold.distance, r.d_seq) ? "high" : "low");
   row(interval_len)(nkmers);
 
@@ -688,7 +690,7 @@ void MapSC::map()
   const vec<qseq_t>& batch_v = qs.get_batch_v();
 
   open_output(output_file, output_path, output_stream);
-  set_precision(*output_stream, 5);
+  set_output_precision(*output_stream);
   write_provenance(*output_stream);
   write_map_header(*output_stream, file.get_config().canonical);
 

@@ -328,11 +328,12 @@ TEST_SUITE("detect CLI")
     bool header_seen = false;
     size_t rows = 0;
     size_t rc_rows = 0;
+    size_t closer_rows = 0;
     size_t high_rows = 0;
     while (std::getline(in, line)) {
       if (line.empty() || line[0] == '#') continue;
       if (!header_seen) {
-        CHECK(line == "seq\tseq_len\tstart\tend\tstrand\treference\tthreshold\tside\td\td_seq\ttail");
+        CHECK(line == "seq\tstart\tend\tL\tstrand\tC\treference\tthreshold\tside\td\td_seq\tp_tail");
         header_seen = true;
         continue;
       }
@@ -344,14 +345,16 @@ TEST_SUITE("detect CLI")
         if (tab == std::string::npos) break;
         b = tab + 1;
       }
-      REQUIRE(fields_v.size() == 11);
+      REQUIRE(fields_v.size() == 12);
       ++rows;
-      if (fields_v[4].ends_with("/-")) ++rc_rows;
-      if (fields_v[7] == "high") ++high_rows;
+      if (fields_v[4] == "-") ++rc_rows;
+      if (fields_v[5] == "1") ++closer_rows;
+      if (fields_v[8] == "high") ++high_rows;
     }
     CHECK(header_seen);
     CHECK(rows > 0);
     CHECK(rc_rows == rows);
+    CHECK(closer_rows == rows);
     CHECK(high_rows > 0);
   }
 

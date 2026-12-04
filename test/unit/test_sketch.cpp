@@ -186,20 +186,20 @@ TEST_SUITE("container")
     std::istringstream in(test_util::strip_comments(test_util::read_file(out)));
     std::string line;
     REQUIRE(std::getline(in, line)); // column header, after the provenance lines
-    CHECK(line == "genome_a\tgenome_b\td\td_median_ab\td_median_ba\td_mean_ab\td_mean_ba\td_highest_ab\td_highest_ba\t"
-                  "n_ab\tn_ba\tn_ub\tn_na\tn_filtered");
+    CHECK(line == "genome_a\tgenome_b\td\tn\td_median_ab\td_median_ba\td_mean_ab\td_mean_ba\td_max_ab\td_max_ba\t"
+                  "n_ab\tn_ba");
 
     REQUIRE(std::getline(in, line)); // the pair's reconciled line
     size_t tabs = 0;
     for (const char c : line)
       tabs += (c == '\t');
-    CHECK(tabs == 13); // genome_a, genome_b, d, then the per-direction statistics and counts
+    CHECK(tabs == 11); // genome_a, genome_b, d, n, then the per-direction statistics and counts
     // Per direction, neither the median nor the mean can exceed the highest distance.
     for (size_t dir = 0; dir < 2; ++dir) {
-      const double highest = std::stod(field(line, 7 + dir));
+      const double highest = std::stod(field(line, 8 + dir));
       if (!std::isfinite(highest)) continue;
-      CHECK(std::stod(field(line, 3 + dir)) <= highest);
-      CHECK(std::stod(field(line, 5 + dir)) <= highest);
+      CHECK(std::stod(field(line, 4 + dir)) <= highest);
+      CHECK(std::stod(field(line, 6 + dir)) <= highest);
     }
     CHECK(line.find(fa_a.filename().string()) == 0);
     CHECK(line.find(fa_b.filename().string()) != std::string::npos);
@@ -242,10 +242,10 @@ TEST_SUITE("container")
     size_t nab = 0, nba = 0;
     while (std::getline(sin, line)) {
       if (line.empty()) continue;
-      CHECK(field(line, 0) == "gdiff"); // the config column precedes the pair's key
-      CHECK(field(line, 1) == fa_a.filename().string());
-      CHECK(field(line, 2) == fa_b.filename().string());
-      const std::string dir = field(line, 6); // canonical samples have no strand column
+      CHECK((field(line, 0) == "cont_ord_a" || field(line, 0) == "cont_ord_b")); // the sampled window comes first
+      CHECK(field(line, 3) == fa_a.filename().string());
+      CHECK(field(line, 4) == fa_b.filename().string());
+      const std::string dir = field(line, 5); // canonical samples have no strand column
       CHECK((dir == "ab" || dir == "ba"));
       nab += dir == "ab";
       nba += dir == "ba";
@@ -667,11 +667,11 @@ TEST_SUITE("merge and info")
     REQUIRE_FALSE(report.empty());
 
     CHECK(info_value(report, "Sketches:") == "2");
-    CHECK(info_value(report, "k (mer len):") == "23");
-    CHECK(info_value(report, "w (win len):") == "23");
-    CHECK(info_value(report, "h (LSH pos):") == "9");
+    CHECK(info_value(report, "k (mer length):") == "23");
+    CHECK(info_value(report, "w (minimizer window length):") == "23");
+    CHECK(info_value(report, "h (# of LSH positions):") == "9");
     CHECK(info_value(report, "canonical:") == "true");
-    CHECK(info_value(report, "-l (window len):") == "333");
+    CHECK(info_value(report, "-l (window length):") == "333");
     CHECK(info_value(report, "--sample-size:") == "500");
     CHECK(info_value(report, "--keep-seq:") == "false");
     CHECK(info_value(report, "seed:") == "0");
@@ -692,7 +692,7 @@ TEST_SUITE("merge and info")
     const std::string report = run_info(skc);
     REQUIRE_FALSE(report.empty());
     CHECK(info_value(report, "Sketches:") == "1");
-    CHECK(info_value(report, "-l (window len):") == "0");
+    CHECK(info_value(report, "-l (window length):") == "0");
     CHECK(info_value(report, "Windows:") == "0");
   }
 

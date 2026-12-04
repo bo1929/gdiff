@@ -145,16 +145,14 @@ namespace {
       const uint64_t j = r0 + off;
       const double d_fw = counts_fw.mle(rctx.llhf);
       if constexpr (Canonical) {
-        write_tsv(os, q.qid, j + 1, j + rctx.tau + rctx.k - 1, rctx.reference.get_rname(), d_fw) << '\n';
+        write_tsv(os, q.qid, j + 1, j + rctx.tau + rctx.k - 1, q.seq.size(), rctx.reference.get_rname(), d_fw) << '\n';
       } else {
         const double d_rc = counts_rc.mle(rctx.llhf);
-        write_tsv(os, q.qid, j + 1, j + rctx.tau + rctx.k - 1, rctx.reference.get_rname(), d_fw, d_rc) << '\n';
+        write_tsv(os, q.qid, j + 1, j + rctx.tau + rctx.k - 1, q.seq.size(), rctx.reference.get_rname(), d_fw, d_rc) << '\n';
       }
     }
   }
 
-  // Split every sequence's window range into contiguous, non-overlapping blocks.
-  // Only the tau overlap between adjacent blocks is re-scanned (only when step < tau).
   template<bool Canonical>
   void dispatch_batch(const roll_ctx_t& ctx, const vec<qseq_t>& batch_v, ThreadPool& pool, std::ostream& os)
   {
@@ -190,7 +188,7 @@ namespace {
     }
 
     auto format_block = [&](const block_t& x, std::ostream& out) {
-      set_precision(out, std::numeric_limits<double>::max_digits10);
+      set_output_precision(out);
       roll_block<Canonical>(ctx, batch_v[x.bix], x.w0, x.w1, out);
     };
 
@@ -228,11 +226,12 @@ void RollSC::roll()
   const bool canonical = file.get_config().canonical;
   open_output(output_file, output_path, output_stream);
   std::ostream& os = *output_stream;
+  set_output_precision(os);
   write_provenance(os);
   if (canonical) {
-    write_tsv(os, "seq", "start", "end", "reference", "d") << '\n';
+    write_tsv(os, "seq", "start", "end", "L", "reference", "d") << '\n';
   } else {
-    write_tsv(os, "seq", "start", "end", "reference", "d_fw", "d_rc") << '\n';
+    write_tsv(os, "seq", "start", "end", "L", "reference", "d_fw", "d_rc") << '\n';
   }
 
   const uint32_t nsketches = file.size();

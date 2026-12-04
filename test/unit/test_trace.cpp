@@ -47,7 +47,7 @@ namespace {
     return fields;
   }
 
-  // A trace table: the `# thresholds` line, the header, then rows. Other `#` lines are skipped.
+  // A trace table: the provenance lines, the header, the settings metadata, then rows.
   struct table_t
   {
     std::string comment;
@@ -73,7 +73,7 @@ namespace {
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
-      if (line.rfind("# thresholds", 0) == 0) t.comment = line;
+      if (line.rfind("# settings", 0) == 0) t.comment = line;
       if (line.empty() || line[0] == '#') continue;
       if (t.header.empty()) {
         t.header = split_tabs(line);
@@ -222,13 +222,15 @@ TEST_CASE("table shape, coordinates and counts" * doctest::skip(!trace_cli_avail
   const std::string out = gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.3 0.01"));
   REQUIRE_FALSE(out.empty());
   // The only comment is the thresholds, in the order given, ahead of the header.
-  CHECK(out.rfind("# thresholds\t0.3\t0.01\nseq\t", 0) == 0);
-  CHECK(std::count(out.begin(), out.end(), '#') == 1);
+  const std::string settings = "# settings\t-\t0.3\t0.01\n";
+  CHECK(out.find(settings) != std::string::npos);
+  CHECK(out.find(settings) > out.find("seq\t"));
+  CHECK(std::count(out.begin(), out.end(), '#') == 3); // invocation, version, settings
   const table_t all = parse_table(out);
 
   // One numbered lane per threshold.
-  const row_t expected{"seq",    "start",  "end",    "reference", "skip",   "n_valid", "h0", "h1", "h2",
-                       "h3",     "n_miss", "d_seq",  "d_roll",    "C1",     "C2",      "S1", "S2"};
+  const row_t expected{"seq",    "start",  "end",    "L",         "reference", "skip", "n_valid", "h0", "h1", "h2",
+                       "h3",     "n_miss", "d_seq",  "d_roll",    "C1",        "C2",   "S1",      "S2"};
   CHECK(all.header == expected);
   for (const row_t& r : all.rows)
     CHECK(r.size() == all.header.size());
@@ -323,7 +325,7 @@ TEST_CASE("d_roll at -b 0 equals roll -s 1 on the matching window" * doctest::sk
   while (std::getline(in, line)) {
     if (line.empty() || line[0] == '#') continue;
     const row_t f = split_tabs(line);
-    if (f.size() == 5 && f[0] == "trace_q" && f[4] != "d") roll_d[std::stoull(f[1])] = f[4] == "NA" ? std::nan("") : std::stod(f[4]);
+    if (f.size() == 6 && f[0] == "trace_q" && f[5] != "d") roll_d[std::stoull(f[1])] = f[5] == "NA" ? std::nan("") : std::stod(f[5]);
   }
   REQUIRE_FALSE(roll_d.empty());
 
@@ -357,7 +359,7 @@ TEST_CASE("threads do not change the table" * doctest::skip(!trace_cli_available
   const std::string one = gdiff_stdout("--num-threads 1 " + trace_args(fx, opts));
   const std::string four = gdiff_stdout("--num-threads 4 " + trace_args(fx, opts));
   REQUIRE_FALSE(one.empty());
-  CHECK(one == four);
+  CHECK(test_util::strip_comments(one) == test_util::strip_comments(four));
 }
 
 TEST_CASE("--thresholds before the positionals does not swallow them" * doctest::skip(!trace_cli_available()))
@@ -368,7 +370,7 @@ TEST_CASE("--thresholds before the positionals does not swallow them" * doctest:
   const std::string after = gdiff_stdout(trace_args(fx, tail + " --thresholds 0.02 0.2"));
   const std::string before = gdiff_stdout("trace --thresholds 0.02 0.2 " + fx.query.string() + " " + fx.ref.string() + " " + tail);
   REQUIRE_FALSE(after.empty());
-  CHECK(before == after);
+  CHECK(test_util::strip_comments(before) == test_util::strip_comments(after));
 }
 
 TEST_CASE("a strand-aware sketch gets strand columns and one row per strand" * doctest::skip(!trace_cli_available()))
@@ -377,7 +379,7 @@ TEST_CASE("a strand-aware sketch gets strand columns and one row per strand" * d
   REQUIRE(fx.ok);
   const table_t all = parse_table(gdiff_stdout(trace_args(fx, "-l 400 -b 3 --thresholds 0.02 0.2", true)));
   REQUIRE(all.col("strand") == 4);
-  REQUIRE(all.col("is_rc") == 5);
+  REQUIRE(all.col("C") == 5);
   const table_t t = select_rows(all, "seq", "trace_q");
   CHECK(t.rows.size() == 2 * nbins_of(k_qlen, 3));
 
@@ -385,10 +387,10 @@ TEST_CASE("a strand-aware sketch gets strand columns and one row per strand" * d
   size_t rc = 0;
   size_t closer = 0;
   for (size_t r = 0; r < t.rows.size(); ++r) {
-    (t.str(r, "is_rc") == "0" ? fw : rc) += 1;
+    (t.str(r, "strand") == "+" ? fw : rc) += 1;
     // The query copies the reference as is, so the forward strand is the closer one.
-    if (t.str(r, "strand") == "+") {
-      CHECK(t.str(r, "is_rc") == "0");
+    if (t.str(r, "C") == "1") {
+      CHECK(t.str(r, "strand") == "+");
       ++closer;
     }
   }
@@ -530,7 +532,7 @@ TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" *
   table_t closer = sa;
   closer.rows.clear();
   for (size_t r = 0; r < sa.rows.size(); ++r)
-    if (sa.str(r, "strand") == "+") closer.rows.push_back(sa.rows[r]);
+    if (sa.str(r, "C") == "1") closer.rows.push_back(sa.rows[r]);
   REQUIRE(closer.rows.size() == sa.rows.size() / 2);
   const fs::path sa_pre_tsv = test_util::path("gtrace_sa_pre.tsv");
   write_table(sa_pre_tsv, closer);
@@ -541,14 +543,14 @@ TEST_CASE("gtrace.sh picks a reference, sequence and region, and renders" *
   CHECK(same(sa_pre, sa_sel));
 
   table_t relabeled = full;
-  relabeled.comment = "# thresholds\t0.2\t0.02";
+  relabeled.comment = "# settings\t-\t0.2\t0.02";
   const fs::path relabeled_tsv = test_util::path("gtrace_relabeled.tsv");
   const fs::path relabeled_png = test_util::path("gtrace_relabeled.png");
   write_table(relabeled_tsv, relabeled);
   REQUIRE(ok(relabeled_tsv.string() + " -o " + relabeled_png.string()));
   CHECK_FALSE(same(png, relabeled_png));
 
-  for (const char* comment : {"", "# thresholds\t0.02", "# thresholds\t0.02\t0.2\t0.3", "# thresholds\t0.02\tinvalid"}) {
+  for (const char* comment : {"", "# settings\t-\t0.02", "# settings\t-\t0.02\t0.2\t0.3", "# settings\t-\t0.02\tinvalid"}) {
     table_t bad = full;
     bad.comment = comment;
     const fs::path bad_tsv = test_util::path("gtrace_bad.tsv");

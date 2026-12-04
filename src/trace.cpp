@@ -60,16 +60,10 @@ bool TraceSC::validate_configuration()
 
 void TraceSC::write_header(std::ostream& os, bool canonical) const
 {
-  tsv_row comment(os);
-  comment("# thresholds");
-  for (const double t : thresholds_v)
-    comment(t);
-  os << '\n';
-
   tsv_row row(os);
-  row("seq")("start")("end")("reference");
-  if (!canonical) row("strand")("is_rc");
-  row("skip")("n_valid");
+  row("seq")("start")("end")("L");
+  if (!canonical) row("strand")("C");
+  row("reference")("skip")("n_valid");
   for (uint32_t x = 0; x <= hdist_th; ++x)
     row(concat_msg("h", x));
   row("n_miss")("d_seq")("d_roll");
@@ -78,6 +72,10 @@ void TraceSC::write_header(std::ostream& os, bool canonical) const
   for (size_t lane = 1; lane <= thresholds_v.size(); ++lane)
     row(concat_msg("S", lane));
   os << '\n';
+
+  meta_row meta(os, "settings", "-");
+  for (const double t : thresholds_v)
+    meta.value(t);
 }
 
 void TraceSC::write_per_strand(const qseq_t& query,
@@ -110,9 +108,15 @@ void TraceSC::write_per_strand(const qseq_t& query,
     const interval_t bp = bins_to_coord({i, i + 1}, bin_shift, enmers, k);
 
     tsv_row row(os);
-    row(query.qid)(bp.a)(bp.b)(rname);
-    if (!sketch.is_canonical()) row(view.strand)(static_cast<uint32_t>(view.is_rc));
-    row(static_cast<uint32_t>(ext.is_skip(i)))(c.v + c.u);
+    row(query.qid)(bp.a)(bp.b)(query.seq.size());
+    if (!sketch.is_canonical()) {
+      row(view.is_rc ? '-' : '+');
+      if (view.strand == '.')
+        row("NA");
+      else
+        row(view.strand == '+' ? 1u : 0u);
+    }
+    row(rname)(static_cast<uint32_t>(ext.is_skip(i)))(c.v + c.u);
     for (uint32_t x = 0; x <= hdist_th; ++x)
       row(c.hist[x]);
     row(c.u);
@@ -173,7 +177,8 @@ void TraceSC::trace()
     warn_msg("-l ", tau, " is rounded up to ", tau_bin * bin_size, " k-mers: windows span whole bins of ", bin_size);
 
   std::ostream& os = std::cout;
-  set_precision(os, 7);
+  set_output_precision(os);
+  write_provenance(os);
   write_header(os, cfg.canonical);
 
   ThreadPool pool(std::max(1u, num_threads));

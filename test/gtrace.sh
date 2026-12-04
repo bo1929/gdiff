@@ -60,13 +60,13 @@ BEGIN {
   params = ENVIRON["GTRACE_TMP"] "/params.gp"
 }
 /^#/ {
-  if ($1 == "# thresholds") {
+  if ($1 == "# settings") {
     names = ""
-    for (i = 2; i <= NF; i++) {
+    for (i = 3; i <= NF; i++) {
       if (!is_number($i)) { bad = "invalid threshold: " $i; exit 1 }
-      names = names (i > 2 ? " " : "") $i
+      names = names (i > 3 ? " " : "") $i
     }
-    nth = NF - 1
+    nth = NF - 2
   }
   next
 }
@@ -80,7 +80,6 @@ BEGIN {
   nrequired = split("seq reference start end n_valid h0 n_miss d_seq d_roll C1 S1", required, " ")
   for (i = 1; i <= nrequired; i++)
     if (!(required[i] in col)) { bad = "missing trace column: " required[i]; exit 1 }
-  if (nth != nl) { bad = "the \"# thresholds\" line has " (nth + 0) " values, the table has " nl " lanes"; exit 1 }
   next
 }
 {
@@ -88,7 +87,7 @@ BEGIN {
   if ($col["reference"] != ref) next
   if (seq == "") seq = $col["seq"]
   if ($col["seq"] != seq) next
-  if (("strand" in col) && $col["strand"] != "+") next
+  if (("C" in col) && $col["C"] != "1") next
   if ($col["start"] !~ /^[0-9]+$/ || $col["end"] !~ /^[0-9]+$/) { bad = "invalid trace coordinates"; exit 1 }
   st = $col["start"] + 0
   en = $col["end"] + 0
@@ -104,6 +103,7 @@ BEGIN {
   print > body
 }
 END {
+  if (nth != nl) bad = "the \"# settings\" line has " (nth + 0) " values, the table has " nl " lanes"
   if (bad != "") { print "gtrace: " bad > "/dev/stderr"; exit 1 }
   if (!n) {
     print "gtrace: no rows for reference \"" ref "\", sequence \"" seq "\"" \
