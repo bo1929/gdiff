@@ -728,7 +728,9 @@ MapSC::MapSC(CLI::App& sc)
       "-l", params.tau, "Window and minimum interval length in k-mers, also used for background; rounded to whole bins")
     ->required()
     ->check(CLI::PositiveNumber);
-  sc.add_option("-b,--bin-shift", params.bin_shift, "Bin width as a power of two in k-mers (0 = one k-mer per bin) [1]");
+  sc.add_option("-b,--bin-shift",
+                params.bin_shift,
+                "Bin width as pow(2, b); higher is faster and uses less memory butapproximates coordinates [3]");
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
   // The Number checks on --levels and --thresholds end each list at the first non-number, so the
   // positionals after it are not swallowed; the ranges are validated in validate_configuration.

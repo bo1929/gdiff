@@ -19,7 +19,7 @@ struct map_opts
 {
   uint32_t hdist_th = 3;
   uint64_t tau = 1;
-  uint64_t bin_shift = 1;
+  uint64_t bin_shift = 3;
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
   vec<double> levels_v;            // One to four tail probabilities pi (a lower and an upper threshold each).

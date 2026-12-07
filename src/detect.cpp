@@ -883,10 +883,9 @@ DetectSC::DetectSC(CLI::App& sc)
   sc.add_option("-l", params.tau, "Window and minimum interval length in k-mers, rounded to whole bins")
     ->required()
     ->check(CLI::PositiveNumber);
-  sc.add_option(
-    "-b,--bin-shift",
-    params.bin_shift,
-    "Bin width as a power of two in k-mers; higher is faster and uses less memory but approximates coordinates [3]");
+  sc.add_option("-b,--bin-shift",
+                params.bin_shift,
+                "Bin width as pow(2, b); higher is faster and uses less memory but approximates coordinates [3]");
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
   sc.add_option("--probes", params.nprobes, "Automatic thresholds per side; lower is faster [4]")
     ->check(CLI::Range(1, static_cast<int>(max_probes)));

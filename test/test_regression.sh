@@ -25,8 +25,9 @@ cd "$SCRIPT_DIR"
 
 GDIFF="../gdiff"
 NPROC="${NPROC:-4}"
-# Pin every sketch parameter that feeds downstream output, so the committed gt/ files stay valid
-# when a default changes: -k/-w/-h plus --frac and -l (the sampled-window length).
+# Pin every parameter that feeds downstream output, so the committed gt/ files stay valid when a
+# default changes: -k/-w/-h plus --frac and -l (the sampled-window length) for the sketches, and
+# -b 1 in the map option sets below (gt/ predates the map -b default changing to 3).
 SKETCHING_OPTS="-k 27 -w 31 -h 11 --frac 1.0 -l 500"
 
 if [ ! -x "$GDIFF" ]; then
@@ -75,7 +76,7 @@ wait
 # -- Phase 1: per-lane enumeration (--independent-levels) ------------------------
 echo "=== Phase 1: enumeration regression ==="
 mkdir -p "$WORK/est"
-ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 --hdist-th 4 --chisq 10000 --independent-levels"
+ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 10000 --independent-levels"
 while IFS=$'\t' read -r query ref; do
   "$GDIFF" map $ENUM_OPTS \
     "genomes/${query}.fna.gz" \
@@ -132,7 +133,7 @@ fi
 
 # -- Phase 2: gap-claiming (default mode) ---------------------------------------
 echo "=== Phase 2: gap-claiming regression ==="
-CONT_OPTS="--thresholds 0.02 0.3 -l 9900 --hdist-th 4 --chisq 33.00051"
+CONT_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 33.00051"
 while IFS=$'\t' read -r query ref; do
   "$GDIFF" map $CONT_OPTS \
     "genomes/${query}.fna.gz" \
