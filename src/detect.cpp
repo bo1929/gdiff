@@ -25,6 +25,8 @@ namespace {
   constexpr uint64_t min_sample_size = 100;
   constexpr double exact_match_epsilon = 1e-12;
 
+  constexpr double probe_eps = 1e-5;
+
   struct scan_agg_t
   {
     IntExt<double>& fw;
@@ -178,18 +180,19 @@ namespace {
   }
 
   void
-  append_automatic(vec<probe_t>& thresholds_v, double anchor, double d_seq, bool rc, side s, const vec<double>& fractions_v)
+  append_automatic(vec<probe_t>& thresholds_v, double boundary, double d_seq, bool rc, side s, const vec<double>& fractions_v)
   {
-    if (!is_valid_distance(anchor) || !is_valid_distance(d_seq)) return;
-    if (s == side::high ? !(anchor > d_seq) : !(anchor < d_seq)) return;
+    if (!is_valid_distance(boundary) || !is_valid_distance(d_seq)) return;
+    if (std::abs(boundary - d_seq) <= probe_eps) return;
+    if (s == side::high ? !(boundary > d_seq) : !(boundary < d_seq)) return;
 
     bool have_last = false;
     double last = nanx();
     for (const double fraction : fractions_v) {
-      const double distance = anchor + ((d_seq - anchor) * fraction);
+      const double distance = boundary + ((d_seq - boundary) * fraction);
       if (!is_valid_distance(distance)) continue;
       if (s == side::high ? !(distance > d_seq) : !(distance < d_seq)) continue;
-      if (have_last && distance == last) continue;
+      if (have_last && std::abs(distance - last) <= probe_eps) continue;
       thresholds_v.push_back({distance, rc, s});
       last = distance;
       have_last = true;

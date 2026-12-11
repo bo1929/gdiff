@@ -32,7 +32,7 @@ static query_scan_t make_scan(const LLH<double>& llh, uint64_t enmers, bool cano
 TEST_SUITE("detect thresholds")
 {
 
-  TEST_CASE("the automatic grid has one threshold per side and is nearest the anchor first")
+  TEST_CASE("the automatic grid has one threshold per side and is nearest the boundary first")
   {
     detect_opts opts;
     opts.nprobes = 4;
@@ -159,7 +159,7 @@ TEST_SUITE("detect thresholds")
     CHECK(high == 2);
   }
 
-  TEST_CASE("a side whose anchor is on the wrong side of d_seq is absent")
+  TEST_CASE("a side whose boundary is on the wrong side of d_seq is absent")
   {
     detect_opts opts;
     opts.nprobes = 4;
@@ -176,6 +176,38 @@ TEST_SUITE("detect thresholds")
       if (thr.side == side::high) ++high;
     CHECK(high == 0);
     CHECK(near_ceiling_v.size() == 4);
+  }
+
+  TEST_CASE("probe_eps drops degenerate sides and merges near-identical probes")
+  {
+    detect_opts opts;
+    opts.nprobes = 4;
+
+    // A side whose boundary is within 1e-5 of d_seq has no range left.
+    const vec<probe_t> near_floor = make_thresholds(opts, 0.1, 0.4, 0.1 + 1e-6, nanx());
+    size_t low = 0;
+    for (const probe_t& thr : near_floor)
+      if (thr.side == side::low) ++low;
+    CHECK(low == 0);
+    CHECK(near_floor.size() == 4); // the high side is unaffected
+
+    const vec<probe_t> near_ceiling = make_thresholds(opts, 0.1, 0.4, 0.4 - 1e-6, nanx());
+    size_t high = 0;
+    for (const probe_t& thr : near_ceiling)
+      if (thr.side == side::high) ++high;
+    CHECK(high == 0);
+    CHECK(near_ceiling.size() == 4); // the low side is unaffected
+
+    // A 2e-5 span leaves two low probes; a 1e-4 span keeps three.
+    const auto low_count = [&](double d_seq) {
+      size_t n = 0;
+      for (const probe_t& thr : make_thresholds(opts, 0.1, 0.4, d_seq, nanx()))
+        if (thr.side == side::low) ++n;
+      return n;
+    };
+    CHECK(low_count(0.1 + 2e-5) == 2);
+    CHECK(low_count(0.1 + 1e-4) == 3);
+    CHECK(low_count(0.1 + 1e-3) == 4);
   }
 
   TEST_CASE("explicit thresholds are assigned per strand")
