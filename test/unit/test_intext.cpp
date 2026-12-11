@@ -222,6 +222,75 @@ TEST_CASE("merge when chi-square below threshold") {
 
 } // TEST_SUITE
 
+TEST_SUITE("IntExt<double>::core") {
+
+TEST_CASE("the core is the largest peak-to-trough drop of the first derivative") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.2);
+  const uint64_t nbins = 40;
+  for (const uint32_t seed : {1u, 2u, 3u}) {
+    CAPTURE(seed);
+    IntExt<double> ext(llhf, nbins);
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<uint32_t> pick_hd(0, 6);
+    std::uniform_int_distribution<uint32_t> pick_n(0, 4);
+    for (uint64_t i = 0; i < nbins; ++i)
+      for (uint32_t n = pick_n(rng); n > 0; --n)
+        ext.aggregate_mer(pick_hd(rng), i);
+    ext.prepare(0.2);
+
+    for (const interval_t bins : {interval_t{0, nbins}, interval_t{5, 30}, interval_t{10, 12}}) {
+      INFO("bins ", bins.a, "..", bins.b);
+      double best_drop = -pinf();
+      for (uint64_t k = bins.a; k < bins.b; ++k)
+        for (uint64_t l = k + 1; l <= bins.b; ++l)
+          best_drop = std::max(best_drop, ext.first_derivative_at(k, 0) - ext.first_derivative_at(l, 0));
+
+      const interval_t core = ext.core(bins, 0);
+      CHECK(core.a >= bins.a);
+      CHECK(core.b <= bins.b);
+      CHECK(core.a < core.b);
+      const double core_drop = ext.first_derivative_at(core.a, 0) - ext.first_derivative_at(core.b, 0);
+      CHECK(core_drop >= best_drop - 1e-9);
+    }
+  }
+}
+
+TEST_CASE("the core trims a deviating block") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.2);
+  const uint64_t nbins = 30;
+  IntExt<double> ext(llhf, nbins);
+  for (uint64_t i = 0; i < nbins; ++i) {
+    const uint32_t hd = (i >= 10 && i < 20) ? 0 : 6; // perfect-match block between misses
+    for (uint32_t n = 0; n < 3; ++n)
+      ext.aggregate_mer(hd, i);
+  }
+  ext.prepare(0.2);
+  const interval_t core = ext.core({0, nbins}, 0);
+  CHECK(core.a == 10);
+  CHECK(core.b == 20);
+}
+
+TEST_CASE("a single-bin interval is its own core") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.2);
+  IntExt<double> ext(llhf, 8);
+  ext.aggregate_mer(0, 3);
+  ext.prepare(0.2);
+  const interval_t core = ext.core({3, 4}, 0);
+  CHECK(core.a == 3);
+  CHECK(core.b == 4);
+}
+
+TEST_CASE("a flat derivative keeps the first allowed pair") {
+  const LLH<double> llhf(27, 11, 0.5, 4, 0.2);
+  IntExt<double> ext(llhf, 8);
+  ext.prepare(0.2); // no counts: every derivative is zero
+  const interval_t core = ext.core({2, 6}, 0);
+  CHECK(core.a == 2);
+  CHECK(core.b == 3);
+}
+
+} // TEST_SUITE
+
 TEST_SUITE("IntExt<double>::counts") {
 
 TEST_CASE("counts include the bins in the requested range") {

@@ -25,6 +25,7 @@ struct detect_opts
   double probe_stretch = 1.25;
   double tail_prob = 0.05;
   bool independent_levels = false;
+  bool core = false; // Replace each merged interval with its core (largest derivative drop).
   vec<double> thresholds_v;
 };
 
@@ -47,6 +48,7 @@ struct detection_t
   size_t qix = 0;
   char strand = '.';
   interval_t bins{0, 0};
+  interval_t core{0, 0};
   side side = side::low;
   bool rc = false;
   double distance = nanx();

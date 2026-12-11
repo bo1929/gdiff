@@ -299,5 +299,34 @@ void IntExt<T>::merge_intervals(double chisq, size_t ix)
   intervals_v.resize(kept);
 }
 
+// Largest drop of the oriented first derivative inside the interval:
+// Maximum over k < l of D(k) - D(l).
+// D is the running sum of the per-bin derivative contributions (fdps_v). so
+// Keeping the maximum of D seen before l makes this a single pass.
+template<typename T>
+interval_t IntExt<T>::core(interval_t bins, size_t ix)
+{
+  assert(ready);
+  assert(bins.a < bins.b && bins.b <= nbins);
+  select_lane(ix);
+
+  double run_max = fdps_v[bins.a];
+  uint64_t run_ix = bins.a;
+  double best = -pinf();
+  interval_t core_bins{bins.a, bins.a + 1};
+  for (uint64_t l = bins.a + 1; l <= bins.b; ++l) {
+    const double d = fdps_v[l];
+    if (run_max - d > best) {
+      best = run_max - d;
+      core_bins = {run_ix, l};
+    }
+    if (d > run_max) {
+      run_max = d;
+      run_ix = l;
+    }
+  }
+  return core_bins;
+}
+
 template class IntExt<double>;
 template class IntExt<cmlane_t>;

@@ -56,6 +56,7 @@ public:
   void clear_intervals() { intervals_v.clear(); }
   void extract_intervals(uint64_t tau_eff, interval_t bins, size_t ix = 0);
   void merge_intervals(double chisq, size_t ix = 0);
+  interval_t core(interval_t bins, size_t ix = 0);
   const vec<interval_t>& get_intervals_v() const { return intervals_v; }
   const vec<size_t>& get_thrank_v() const { return thrank_v; }
   bool is_high_lane(size_t ix) const { return side_v[ix]; }

@@ -110,10 +110,12 @@ Each cutoff becomes one lane, up to eight. `--thresholds` excludes `--levels`. g
 
 On each side, the most extreme level claims intervals first; later levels search the remaining gaps. Use `--independent-levels` to enumerate each level separately, allowing overlapping calls. A container with multiple references produces results for each reference.
 
+With `--core`, each merged interval is replaced by its core: the sub-interval where the oriented first derivative drops the most (the largest peak-to-trough decline). `start`/`end` and every derived column follow the core, so it can be shorter than `-l`; calls that collapse onto the same core are reported once.
+
 ### Detect interval and whole-sequence outliers
 
 ```bash
 gdiff detect query.fasta reference.gds -l 500 --thresholds 0.02 0.3 -o detect.tsv
 ```
 
-`-l` sets the minimum interval length. `--thresholds` uses explicit cutoffs; without it, `--probes` and `--probe-stretch` place automatic thresholds. `--tail-prob` filters rows by the fitted tail probability. Each reference writes `# bounds<TAB>reference<TAB>floor<TAB>ceiling` before its rows; those are the estimable model bounds. A whole-sequence call uses `threshold = NA`, `start = 1`, `end = L`, and reports the sequence-level distance and tail. `gvizz` recognizes `detect` tables as their own kind.
+`-l` sets the minimum interval length. `--thresholds` uses explicit cutoffs; without it, `--probes` and `--probe-stretch` place automatic thresholds. `--tail-prob` filters rows by the fitted tail probability. Each reference writes `# bounds<TAB>reference<TAB>floor<TAB>ceiling` before its rows; those are the estimable model bounds. A whole-sequence call uses `threshold = NA`, `start = 1`, `end = L`, and reports the sequence-level distance and tail. `gvizz` recognizes `detect` tables as their own kind. With `--core`, each interval is replaced by its core, as in `map`.

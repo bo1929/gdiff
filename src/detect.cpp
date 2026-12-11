@@ -398,7 +398,7 @@ namespace {
     const double tail_for_filter = std::isfinite(tail) ? tail : 0.0;
     if (tail_for_filter > tail_prob) return false;
 
-    const interval_t coords = bins_to_coord(di.bins, bin_shift, query.enmers, k);
+    const interval_t coords = bins_to_coord(di.core, bin_shift, query.enmers, k);
     tsv_row row(os);
     row(query.qid)(coords.a)(coords.b)(query.len);
     if (!canonical) {
@@ -664,26 +664,37 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
         ranges_v = &free_v;
       }
 
-      const vec<interval_t> batch_v = intervals_at(*lane, *thr, d_seq[si], *ranges_v, tau_eff, opts.chisq);
-      if (batch_v.empty()) continue;
+      const vec<interval_t> merged_v = intervals_at(*lane, *thr, d_seq[si], *ranges_v, tau_eff, opts.chisq);
+      if (merged_v.empty()) continue;
+
+      vec<interval_t> bins_v;
+      vec<interval_t> core_v;
+      for (const interval_t& bins : merged_v) {
+        const interval_t core_bins = opts.core ? lane->core(bins, 0) : bins;
+        if (opts.core && std::find(core_v.begin(), core_v.end(), core_bins) != core_v.end()) continue;
+        bins_v.push_back(bins);
+        core_v.push_back(core_bins);
+      }
 
       uint64_t batch_starts = 0;
-      for (const interval_t& bins : batch_v)
-        batch_starts += starts_in(bins, opts.bin_shift, scan.enmers);
+      for (const interval_t& core_bins : core_v)
+        batch_starts += starts_in(core_bins, opts.bin_shift, scan.enmers);
       selected_starts[side_ix] += batch_starts;
 
-      for (const interval_t& bins : batch_v) {
-        const counts_t counts = lane->counts(bins);
+      for (size_t bi = 0; bi < core_v.size(); ++bi) {
+        const interval_t core_bins = core_v[bi];
+        const counts_t counts = lane->counts(core_bins);
         const double d = counts.v == 0 ? nanx() : llh.mle(counts.hist.data(), counts.u);
         detection_t di;
-        di.bins = bins;
+        di.bins = bins_v[bi];
+        di.core = core_bins;
         di.side = s;
         di.rc = thr->rc;
         di.distance = thr->distance;
         di.d = d;
         di.d_seq = d_seq[si];
         detections_v.push_back(di);
-        if (!opts.independent_levels) selected_v.push_back(bins);
+        if (!opts.independent_levels) selected_v.push_back(core_bins);
       }
       if (!opts.independent_levels)
         std::sort(selected_v.begin(), selected_v.end(), [](interval_t a, interval_t b) { return a.a < b.a; });
@@ -902,6 +913,7 @@ DetectSC::DetectSC(CLI::App& sc)
     ->check(CLI::NonNegativeNumber);
   sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")
     ->check(CLI::NonNegativeNumber);
+  sc.add_flag("--core", params.core, "Collapse intervals onto their cores, without flanking regions [off]");
   sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();

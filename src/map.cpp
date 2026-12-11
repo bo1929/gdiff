@@ -310,8 +310,10 @@ void IntMap::select_intervals(ext_t& ext, uint64_t min_bins)
     ext.clear_intervals();
     ext.extract_intervals(min_bins, {0, ext.get_nbins()}, lane);
     ext.merge_intervals(opts.chisq, lane);
+    const size_t first = candidates_v.size();
     for (const auto& bins : ext.get_intervals_v())
-      candidates_v.push_back({bins, lane});
+      candidates_v.push_back({bins, opts.core ? ext.core(bins, lane) : bins, lane});
+    if (opts.core) dedup_candidates(first);
   }
 }
 
@@ -320,14 +322,16 @@ void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
   // Low and high thresholds each claim ranges independently.
   const size_t first = candidates_v.size();
   const uint64_t nbins = ext.get_nbins();
-  const auto by_start = [](const candidate_t& a, const candidate_t& b) { return a.bins.a < b.bins.a; };
+  const auto by_start = [](const candidate_t& a, const candidate_t& b) {
+    return a.core.a < b.core.a || (a.core.a == b.core.a && a.core.b < b.core.b);
+  };
   for (size_t lane : ext.get_thrank_v()) {
     if (ext.is_high_lane(lane) != high) continue;
 
     ext.clear_intervals();
     uint64_t start = 0;
     for (size_t i = first; i < candidates_v.size(); ++i) {
-      const auto& claimed = candidates_v[i].bins;
+      const auto& claimed = candidates_v[i].core;
       if (claimed.a >= start + min_bins) ext.extract_intervals(min_bins, {start, claimed.a}, lane);
       start = std::max(start, claimed.b);
     }
@@ -336,14 +340,27 @@ void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
 
     const size_t previous_end = candidates_v.size();
     for (const auto& bins : ext.get_intervals_v())
-      candidates_v.push_back({bins, lane});
+      candidates_v.push_back({bins, opts.core ? ext.core(bins, lane) : bins, lane});
     if (candidates_v.size() == previous_end) continue;
 
     // Merge this lane's claims into the sorted range for this side.
+    // Trimming can collapse  overlapping calls onto one core, so drop the exact repeats first.
+    if (opts.core) dedup_candidates(previous_end);
     auto added = candidates_v.begin() + previous_end;
     std::sort(added, candidates_v.end(), by_start);
     std::inplace_merge(candidates_v.begin() + first, added, candidates_v.end(), by_start);
   }
+}
+
+void IntMap::dedup_candidates(size_t first)
+{
+  const auto by_core = [](const candidate_t& a, const candidate_t& b) {
+    return a.core.a < b.core.a || (a.core.a == b.core.a && a.core.b < b.core.b);
+  };
+  const auto same_core = [](const candidate_t& a, const candidate_t& b) { return a.core == b.core; };
+  auto begin = candidates_v.begin() + first;
+  std::sort(begin, candidates_v.end(), by_core);
+  candidates_v.erase(std::unique(begin, candidates_v.end(), same_core), candidates_v.end());
 }
 
 void IntMap::score_intervals(ext_t& ext,
@@ -356,7 +373,7 @@ void IntMap::score_intervals(ext_t& ext,
 {
   const char strand = report_strand(is_rc, d_diff);
   for (const auto& candidate : candidates_v) {
-    const auto counts = ext.counts(candidate.bins);
+    const auto counts = ext.counts(candidate.core);
     if (counts.v == 0) ++nunmapped;
     double nll_mle = nanx();
     const double d = counts.v == 0 ? nanx() : llhf.mle(counts.hist.data(), counts.u, &nll_mle);
@@ -366,7 +383,7 @@ void IntMap::score_intervals(ext_t& ext,
       p_interval = lr_pvalue(likelihood_ratio_statistic(nll_bg, nll_mle));
     }
 
-    const interval_t coords = bins_to_coord(candidate.bins, opts.bin_shift, enmers, k);
+    const interval_t coords = bins_to_coord(candidate.core, opts.bin_shift, enmers, k);
     records_v.push_back(
       {bix, coords, candidate.lane, is_rc, strand, d, d_seq, p_interval, nanx(), gamma_pvalue(d, bg.gamma_cfg)});
   }
@@ -748,6 +765,7 @@ MapSC::MapSC(CLI::App& sc)
     ->check(CLI::NonNegativeNumber);
   sc.add_flag(
     "--independent-levels", params.independent_levels, "Enumerate every level independently instead of filling gaps [off]");
+  sc.add_flag("--core", params.core, "Collapse intervals onto their cores, without flanking regions [off]");
   sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();
