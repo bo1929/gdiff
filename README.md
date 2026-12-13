@@ -108,7 +108,7 @@ gdiff map query.fasta reference.gds -l 500 --thresholds 0.02 0.3 -o intervals.ts
 
 Each cutoff becomes one lane, up to eight. `--thresholds` excludes `--levels`. gdiff still samples the background for `d_null` and the p-value columns, and reports `NA` for `pi`. Cutoffs must lie strictly between `1e-7` and `0.4999999`. gdiff warns when a cutoff is at or below the estimable floor or above `d_ceiling`.
 
-On each side, the most extreme level claims intervals first; later levels search the remaining gaps. Use `--independent-levels` to enumerate each level separately, allowing overlapping calls. A container with multiple references produces results for each reference.
+Each level is enumerated separately over the whole sequence, so calls from different levels can overlap. A container with multiple references produces results for each reference.
 
 With `--core`, each merged interval is replaced by its core: the sub-interval where the oriented first derivative drops the most (the largest peak-to-trough decline). `start`/`end` and every derived column follow the core, so it can be shorter than `-l`; calls that collapse onto the same core are reported once.
 

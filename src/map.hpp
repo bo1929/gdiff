@@ -24,8 +24,7 @@ struct map_opts
   uint64_t sample_size = 1000;
   vec<double> levels_v;            // One to four tail probabilities pi (a lower and an upper threshold each).
   vec<double> thresholds_v;        // Explicit distance thresholds; when non-empty overrides levels.
-  bool independent_levels = false; // Each lane enumerates its own; false makes each side in order of extremity.
-  bool core = false;               // Replace each merged interval with its core (largest derivative drop).
+  bool core = false; // Replace each merged interval with its core (largest derivative drop).
 };
 
 // `--levels` budgets the lanes: two thresholds per level, so at most rwidth / 2 levels fit the
@@ -172,7 +171,6 @@ private:
   bool place_thresholds(std::ostream& sout, const str& rname);
   void scan_sequence(const llh_t& llhf, size_t bix, std::optional<ext_t>& forward, std::optional<ext_t>& rc);
   void select_intervals(ext_t& ext, uint64_t min_bins);
-  void claim_intervals(ext_t& ext, uint64_t min_bins, bool high);
   void dedup_candidates(size_t first);
   void score_intervals(ext_t& ext, const llh_t& llhf, size_t bix, uint64_t enmers, bool is_rc, double d_seq, double d_diff);
   void report_skip(std::ostream& sout, const str& rname, const str& why) const;

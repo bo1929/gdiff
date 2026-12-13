@@ -1,5 +1,5 @@
 // Integration tests for the simple-map IntMap: sampled hurdle thresholds, q-values,
-// gap-claiming vs independent levels, and the new CLI.
+// per-lane enumeration, and the CLI.
 
 #include "doctest/doctest.h"
 #include "map.hpp"
@@ -148,7 +148,6 @@ struct intmap_fixture_t
 };
 
 static map_opts make_opts(uint64_t sample_size = 500,
-                          bool independent_levels = false,
                           double chisq = 33.0,
                           vec<double> levels = {0.05, 0.01, 0.005})
 {
@@ -159,7 +158,6 @@ static map_opts make_opts(uint64_t sample_size = 500,
   opts.bin_shift = 0;
   opts.sample_size = sample_size;
   opts.levels_v = std::move(levels);
-  opts.independent_levels = independent_levels;
   return opts;
 }
 
@@ -227,18 +225,6 @@ static bool any_finite_col(const std::string& s, int col, int cols)
   return false;
 }
 
-static std::vector<std::string> sorted_lines(const std::string& s)
-{
-  std::vector<std::string> v;
-  std::istringstream iss(s);
-  std::string line;
-  while (std::getline(iss, line)) {
-    if (!line.empty()) v.push_back(line);
-  }
-  std::sort(v.begin(), v.end());
-  return v;
-}
-
 static void check_output_shape(const std::string& output, bool strand_aware)
 {
   const int tabs = strand_aware ? k_sa_tabs : k_ag_tabs;
@@ -250,45 +236,6 @@ static void check_output_shape(const std::string& output, bool strand_aware)
     CHECK(count_tabs(line) == tabs);
     CHECK(static_cast<int>(split_tsv(line).size()) == cols);
   }
-}
-
-// Sum of interval bp / union bp. Independent levels can double-claim; gap-claiming does not.
-static double redundancy(const std::string& output)
-{
-  struct iv_t
-  {
-    uint64_t s, e;
-  };
-  std::map<std::string, std::vector<iv_t>> by_seq;
-  uint64_t sum_bp = 0;
-  std::istringstream iss(output);
-  std::string line;
-  while (std::getline(iss, line)) {
-    if (line.empty()) continue;
-    const auto f = split_tsv(line);
-    if (f.size() != k_ag_cols) continue;
-    const uint64_t s = std::stoull(f[k_ag_start]);
-    const uint64_t e = std::stoull(f[k_ag_end]);
-    by_seq[f[0]].push_back({s, e});
-    sum_bp += e - s + 1;
-  }
-  uint64_t cov = 0;
-  for (auto& kv : by_seq) {
-    auto& v = kv.second;
-    std::sort(v.begin(), v.end(), [](const iv_t& a, const iv_t& b) { return a.s < b.s; });
-    uint64_t cs = v[0].s, ce = v[0].e;
-    for (size_t i = 1; i < v.size(); ++i) {
-      if (v[i].s <= ce + 1) {
-        ce = std::max(ce, v[i].e);
-      } else {
-        cov += ce - cs + 1;
-        cs = v[i].s;
-        ce = v[i].e;
-      }
-    }
-    cov += ce - cs + 1;
-  }
-  return cov ? static_cast<double>(sum_bp) / static_cast<double>(cov) : 0.0;
 }
 
 TEST_SUITE("IntMap integration")
@@ -343,20 +290,6 @@ TEST_CASE("default output reports all threshold intervals with q-values" * docte
   CHECK(any_finite_col(out, k_ag_pgamma, k_ag_cols));
 }
 
-TEST_CASE("independent levels claim more than gap-claiming" * doctest::skip(!test_data_available()))
-{
-  const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
-  REQUIRE(!fx.qs->is_empty());
-  const std::string def = run_intmap(fx, make_opts(500, false));
-  const std::string ind = run_intmap(fx, make_opts(500, true));
-  REQUIRE(!def.empty());
-  REQUIRE(!ind.empty());
-  CHECK(count_lines(ind) >= count_lines(def));
-  // The spurious-hit model changes interval lengths, so absolute redundancy is not monotone.
-  CHECK(redundancy(ind) > 0.0);
-  CHECK(redundancy(def) > 0.0);
-}
-
 TEST_CASE("floor-only null places no threshold lanes")
 {
   vec<double> sample(1000, 1e-7);
@@ -369,7 +302,7 @@ TEST_CASE("one level emits only that pi" * doctest::skip(!test_data_available())
 {
   const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
   REQUIRE(!fx.qs->is_empty());
-  const std::string out = run_intmap(fx, make_opts(500, false, 33.0, {0.01}));
+  const std::string out = run_intmap(fx, make_opts(500, 33.0, {0.01}));
   REQUIRE(!out.empty());
   check_output_shape(out, false);
   std::istringstream iss(out);
@@ -381,23 +314,12 @@ TEST_CASE("one level emits only that pi" * doctest::skip(!test_data_available())
   }
 }
 
-TEST_CASE("single level: low/high are independent in both modes" * doctest::skip(!test_data_available()))
-{
-  const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
-  REQUIRE(!fx.qs->is_empty());
-  const std::string def = run_intmap(fx, make_opts(500, false, 33.0, {0.05}));
-  const std::string ind = run_intmap(fx, make_opts(500, true, 33.0, {0.05}));
-  REQUIRE_FALSE(def.empty());
-  REQUIRE_FALSE(ind.empty());
-  CHECK(sorted_lines(def) == sorted_lines(ind));
-}
-
 TEST_CASE("higher chisq merges at least as much" * doctest::skip(!test_data_available()))
 {
   const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
   REQUIRE(!fx.qs->is_empty());
-  const std::string low = run_intmap(fx, make_opts(500, false, 10.828));
-  const std::string high = run_intmap(fx, make_opts(500, false, 100.0));
+  const std::string low = run_intmap(fx, make_opts(500, 10.828));
+  const std::string high = run_intmap(fx, make_opts(500, 100.0));
   REQUIRE(!low.empty());
   REQUIRE(!high.empty());
   CHECK(count_lines(high) <= count_lines(low));
@@ -419,7 +341,7 @@ TEST_CASE("levels derive thresholds from the background" * doctest::skip(!test_d
 {
   const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
   REQUIRE(!fx.qs->is_empty());
-  const std::string out = run_intmap(fx, make_opts(500, false, 33.0, {0.05, 0.01, 0.005}));
+  const std::string out = run_intmap(fx, make_opts(500, 33.0, {0.05, 0.01, 0.005}));
   REQUIRE(!out.empty());
   CHECK(any_finite_col(out, k_ag_dist, k_ag_cols));
   CHECK(any_finite_col(out, k_ag_null, k_ag_cols));
@@ -429,7 +351,7 @@ TEST_CASE("explicit thresholds become lanes verbatim" * doctest::skip(!test_data
 {
   const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
   REQUIRE(!fx.qs->is_empty());
-  auto opts = make_opts(500, false, 33.0, {});
+  auto opts = make_opts(500, 33.0, {});
   opts.thresholds_v = {0.02, 0.3};
   const std::string out = run_intmap(fx, opts);
   REQUIRE_FALSE(out.empty());
@@ -457,7 +379,7 @@ TEST_CASE("the thresholds used are written as comment lines" * doctest::skip(!te
 {
   const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
   REQUIRE(!fx.qs->is_empty());
-  const std::string raw = run_intmap_raw(fx, make_opts(500, false, 33.0, {0.01, 0.001}));
+  const std::string raw = run_intmap_raw(fx, make_opts(500, 33.0, {0.01, 0.001}));
   const auto th = comment_rows(raw, "threshold");
   REQUIRE_FALSE(th.empty());
   for (const auto& f : th) {
@@ -485,7 +407,7 @@ TEST_CASE("--thresholds lanes are listed with a NaN pi" * doctest::skip(!test_da
 {
   const auto fx = intmap_fixture_t::load("G000341695", "G000025025", false);
   REQUIRE(!fx.qs->is_empty());
-  auto opts = make_opts(500, false, 33.0, {});
+  auto opts = make_opts(500, 33.0, {});
   opts.thresholds_v = {0.02, 0.3};
   const auto th = comment_rows(run_intmap_raw(fx, opts), "threshold");
   REQUIRE(th.size() == 2);
@@ -694,17 +616,13 @@ TEST_CASE("-d is rejected and -b is accepted" * doctest::skip(!gdiff_cli_availab
   CHECK(run_cli("map -b 2 " + tail, sink));
 }
 
-TEST_CASE("--independent-levels is accepted and does not reduce the report" * doctest::skip(!gdiff_cli_available()))
+TEST_CASE("--independent-levels is rejected" * doctest::skip(!gdiff_cli_available()))
 {
   const cli_fixture_t fx = make_cli_fixture();
   REQUIRE_FALSE(fx.ref.empty());
-  const std::string target = fx.query.string() + " " + fx.ref.string();
-  const std::string opts = "-l 9900 --hdist-th 4 --sample-size 200 ";
-  const std::string def = map_stdout(opts + target);
-  const std::string ind = map_stdout(opts + "--independent-levels " + target);
-  REQUIRE_FALSE(def.empty());
-  REQUIRE_FALSE(ind.empty());
-  CHECK(count_lines(ind) >= count_lines(def));
+  const auto sink = test_util::path("cli_map_ind.tsv");
+  const std::string tail = "-l 9900 --sample-size 200 " + fx.query.string() + " " + fx.ref.string();
+  CHECK_FALSE(run_cli("map --independent-levels " + tail, sink));
 }
 
 TEST_CASE("--num-threads does not change the map output" * doctest::skip(!gdiff_cli_available()))
@@ -720,7 +638,7 @@ TEST_CASE("--num-threads does not change the map output" * doctest::skip(!gdiff_
   CHECK(test_util::strip_comments(test_util::read_file(one)) == test_util::strip_comments(test_util::read_file(four)));
 }
 
-TEST_CASE("demo background calls stay localized with normal merging" *
+TEST_CASE("demo donor calls cover the operon" *
           doctest::skip(!gdiff_cli_available() ||
                         !std::filesystem::exists("demo/data/AG-899-N21_contigs.fasta.gz")))
 {
@@ -743,12 +661,11 @@ TEST_CASE("demo background calls stay localized with normal merging" *
     ++calls;
     CHECK(token_is_finite(f[k_ag_pi]));
     const uint64_t start = std::stoull(f[k_ag_start]), end = std::stoull(f[k_ag_end]);
-    // Broad maximal calls are expected, but contig-wide calls are not a useful demo.
-    CHECK(end - start + 1 < std::stoull(f[k_ag_len]) * 0.4);
+    CHECK(start >= 1);
+    CHECK(end <= std::stoull(f[k_ag_len]));
     if (start <= gene_start && end >= gene_end) covered = true;
   }
   CHECK(calls > 0);
-  CHECK(calls <= 12);
   CHECK(covered);
 }
 

@@ -300,12 +300,7 @@ void IntMap::scan_sequence(const llh_t& llhf, size_t bix, std::optional<ext_t>& 
 void IntMap::select_intervals(ext_t& ext, uint64_t min_bins)
 {
   candidates_v.clear();
-  if (!opts.independent_levels) {
-    claim_intervals(ext, min_bins, false);
-    claim_intervals(ext, min_bins, true);
-    return;
-  }
-
+  // Every lane enumerates the whole sequence on its own: calls from different lanes may overlap.
   for (size_t lane : ext.get_thrank_v()) {
     ext.clear_intervals();
     ext.extract_intervals(min_bins, {0, ext.get_nbins()}, lane);
@@ -317,45 +312,6 @@ void IntMap::select_intervals(ext_t& ext, uint64_t min_bins)
       candidates_v.push_back({bins, core, lane});
     }
     if (opts.core) dedup_candidates(first);
-  }
-}
-
-void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
-{
-  // Low and high thresholds each claim ranges independently.
-  const size_t first = candidates_v.size();
-  const uint64_t nbins = ext.get_nbins();
-  const auto by_start = [](const candidate_t& a, const candidate_t& b) {
-    return a.core.a < b.core.a || (a.core.a == b.core.a && a.core.b < b.core.b);
-  };
-  for (size_t lane : ext.get_thrank_v()) {
-    if (ext.is_high_lane(lane) != high) continue;
-
-    ext.clear_intervals();
-    uint64_t start = 0;
-    for (size_t i = first; i < candidates_v.size(); ++i) {
-      const auto& claimed = candidates_v[i].core;
-      if (opts.core && (claimed.b - claimed.a) < min_bins) continue;
-      if (claimed.a >= start + min_bins) ext.extract_intervals(min_bins, {start, claimed.a}, lane);
-      start = std::max(start, claimed.b);
-    }
-    if (nbins >= start + min_bins) ext.extract_intervals(min_bins, {start, nbins}, lane);
-    ext.merge_intervals(opts.chisq, lane);
-
-    const size_t previous_end = candidates_v.size();
-    for (const auto& bins : ext.get_intervals_v()) {
-      const interval_t core = opts.core ? ext.core(bins, lane) : bins;
-      if (opts.core && (core.b - core.a) < min_bins) continue;
-      candidates_v.push_back({bins, core, lane});
-    }
-    if (candidates_v.size() == previous_end) continue;
-
-    // Merge this lane's claims into the sorted range for this side.
-    // Trimming can collapse  overlapping calls onto one core, so drop the exact repeats first.
-    if (opts.core) dedup_candidates(previous_end);
-    auto added = candidates_v.begin() + previous_end;
-    std::sort(added, candidates_v.end(), by_start);
-    std::inplace_merge(candidates_v.begin() + first, added, candidates_v.end(), by_start);
   }
 }
 
@@ -770,8 +726,6 @@ MapSC::MapSC(CLI::App& sc)
     ->check(CLI::NonNegativeNumber);
   sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")
     ->check(CLI::NonNegativeNumber);
-  sc.add_flag(
-    "--independent-levels", params.independent_levels, "Enumerate every level independently instead of filling gaps [off]");
   sc.add_flag("--core", params.core, "Collapse intervals onto their cores, without flanking regions [off]");
   sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {

@@ -3,11 +3,10 @@ set -euo pipefail
 
 # End-to-end regression for gdiff.
 #
-# Phases 1-2 pin `map` against the committed ground truth in gt/, comparing the complete row
+# Phase 1 pins `map` against the committed ground truth in gt/, comparing the complete row
 # (column header included) rather than a stable prefix:
-#   gt/*.enum.txt  -- expected per-lane enumeration output (--independent-levels)
-#   gt/*.cont.txt  -- expected gap-claiming output (the default mode)
-# Both golden phases pass fixed distance cutoffs through --thresholds, so the ground truth is
+#   gt/*.enum.txt  -- expected per-lane enumeration output
+# The golden phase passes fixed distance cutoffs through --thresholds, so the ground truth is
 # independent of the background detection; the --levels path is covered by the phase 4
 # invariants instead.
 # A legitimate change to any column, including the significance ones, means regenerating gt/:
@@ -73,10 +72,10 @@ while read -r name; do
 done < genome_names.txt
 wait
 
-# -- Phase 1: per-lane enumeration (--independent-levels) ------------------------
+# -- Phase 1: per-lane enumeration ----------------------------------------------
 echo "=== Phase 1: enumeration regression ==="
 mkdir -p "$WORK/est"
-ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 10000 --independent-levels"
+ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 10000"
 while IFS=$'\t' read -r query ref; do
   "$GDIFF" map $ENUM_OPTS \
     "genomes/${query}.fna.gz" \
@@ -131,61 +130,6 @@ else
   echo "PASS: enumeration"
 fi
 
-# -- Phase 2: gap-claiming (default mode) ---------------------------------------
-echo "=== Phase 2: gap-claiming regression ==="
-CONT_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 33.00051"
-while IFS=$'\t' read -r query ref; do
-  "$GDIFF" map $CONT_OPTS \
-    "genomes/${query}.fna.gz" \
-    "$WORK/sketches/${ref}.gs" \
-    -o "$WORK/est/query_${query}-ref_${ref}.cont.txt" 2>/dev/null &
-  wait_slot
-done < genome_pairs.txt
-wait
-
-CONT_FAIL=0
-CONT_DETAIL=""
-CONT_GT_MISSING=0
-CONT_WITH_RECORDS=0
-while IFS=$'\t' read -r query ref; do
-  gt_f="gt/query_${query}-ref_${ref}.cont.txt"
-  es_f="$WORK/est/query_${query}-ref_${ref}.cont.txt"
-  if [ -s "$es_f" ] && has_records "$es_f"; then
-    CONT_WITH_RECORDS=$((CONT_WITH_RECORDS + 1))
-  fi
-  if [ ! -f "$gt_f" ]; then
-    CONT_GT_MISSING=1
-    continue
-  fi
-  strip_comments "$es_f" > "$WORK/est_cont"
-  if ! diff -q "$WORK/est_cont" "$gt_f" >/dev/null 2>&1; then
-    CONT_FAIL=1
-    CONT_DETAIL+="  differs: $es_f vs $gt_f\n"
-  fi
-done < genome_pairs.txt
-# Same rule as phase 1: per-pair silence is ground truth, corpus-wide silence is a break.
-if [ "$CONT_WITH_RECORDS" -eq 0 ]; then
-  CONT_FAIL=1
-  CONT_DETAIL+="  no pair produced any records\n"
-fi
-
-if [ "$CONT_GT_MISSING" -eq 1 ] && [ "$CONT_WITH_RECORDS" -gt 0 ]; then
-  echo "WARN: gt/*.cont.txt not found; generating ground truth from current output."
-  while IFS=$'\t' read -r query ref; do
-    es_f="$WORK/est/query_${query}-ref_${ref}.cont.txt"
-    if [ -s "$es_f" ]; then
-      strip_comments "$es_f" > "gt/query_${query}-ref_${ref}.cont.txt"
-    fi
-  done < genome_pairs.txt
-  CONT_FAIL=0
-  echo "PASS: gap-claiming ground truth generated (first run)."
-elif [ "$CONT_FAIL" -ne 0 ]; then
-  echo "FAIL: gap-claiming output differs from ground truth"
-  printf "%b" "$CONT_DETAIL"
-else
-  echo "PASS: gap-claiming"
-fi
-
 # -- Phase 3: refused inputs ---------------------------------------------------
 echo "=== Phase 3: refused inputs ==="
 rejects() { # $1 = label, rest = map arguments; the run must fail
@@ -217,9 +161,12 @@ fi
 if "$GDIFF" detect --probes 17 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
   fail "detect accepted --probes 17"
 fi
-# detect always enumerates every threshold; only map still has --independent-levels.
+# Neither command has --independent-levels any more; both enumerate every threshold.
 if "$GDIFF" detect --independent-levels -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
   fail "detect still accepts --independent-levels"
+fi
+if "$GDIFF" map --independent-levels -l 9900 --thresholds 0.1 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
+  fail "map still accepts --independent-levels"
 fi
 echo "PASS: refused inputs"
 
@@ -297,10 +244,6 @@ if ! strip_comments "$WORK/map_th.tsv" | awk -F'\t' '
   END { exit bad ? 1 : 0 }'; then
   fail "a --thresholds record carried an unexpected threshold, pi, or side"
 fi
-
-# Both extraction modes must report on the same lanes.
-map_once "$WORK/map_th_ind.tsv" --thresholds 0.02 0.3 --independent-levels
-has_records "$WORK/map_th_ind.tsv" || fail "map --thresholds --independent-levels produced no output"
 
 # -b is an alternate mode, not a failure.
 map_once "$WORK/map_b2.tsv" --thresholds 0.02 0.3 -b 2
@@ -695,7 +638,7 @@ echo "PASS: detect --core"
 
 # -- Summary -------------------------------------------------------------------
 echo ""
-if [ "$FAIL" -ne 0 ] || [ "$ENUM_FAIL" -ne 0 ] || [ "$CONT_FAIL" -ne 0 ]; then
+if [ "$FAIL" -ne 0 ] || [ "$ENUM_FAIL" -ne 0 ]; then
   echo "=== REGRESSION FAILED ==="
   exit 1
 fi
