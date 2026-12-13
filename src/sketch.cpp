@@ -735,7 +735,7 @@ SketchSC::SketchSC(CLI::App& sc)
   sc.add_option("-k,--mer-len", k, "Length of k-mers [23]")->check(CLI::Range(19, 31));
   sc.add_option("-w,--win-len", w, "Length of the minimizer window (w >= k) [k]")->check(CLI::PositiveNumber);
   sc.add_option("-h,--num-positions", h, "Number of LSH positions [max(floor(k/2)-2, k-16)]")->check(CLI::PositiveNumber);
-  sc.add_option("--frac", frac, "Subsampling rate: keep k-mers LSH(x) < frac * 2^(2h) [0.5]")
+  sc.add_option("--frac", frac, "Subsampling rate: keep k-mers LSH(x) < frac * 2^(2h) [0.33]")
     ->check(CLI::Range(std::numeric_limits<double>::min(), 1.0));
   sc.add_flag(
     "--canonical,!--no-canonical", canonical, "Canonical k-mers by default; --no-canonical uses the reference strand");

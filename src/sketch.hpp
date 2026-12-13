@@ -80,7 +80,7 @@ public:
     k = 23;
     w = k;
     h = 9;
-    frac = 0.5;
+    frac = 0.33;
     canonical = true;
     nrows = uint32_t(1) << (2 * h); // recomputed by set_nrows()
   }

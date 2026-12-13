@@ -133,7 +133,7 @@ struct intmap_fixture_t
     const std::string& sdir = strand_aware ? SKETCHES_DIR_A : SKETCHES_DIR_B;
     if (!sketch_available(sdir, ref_name)) {
       std::filesystem::create_directories(sdir);
-      std::string cmd = "./gdiff sketch -k 27 -w 31 -h 11";
+      std::string cmd = "./gdiff sketch -k 27 -w 31 -h 11 --frac 0.5";
       if (strand_aware) cmd += " --no-canonical";
       cmd += " -i " + GENOMES_DIR + ref_name + ".fna.gz -o " + sdir + ref_name + ".gs 2>/dev/null";
       if (std::system(cmd.c_str()) != 0) throw std::runtime_error("sketch creation failed");
@@ -529,7 +529,7 @@ static cli_fixture_t make_cli_fixture()
   fx.query = query_fa;
   fx.ref = test_util::path("cli_ref.gs");
   const std::string cmd =
-    "./gdiff sketch -k 27 -w 31 -h 11 -i " + ref_fa.string() + " -o " + fx.ref.string() + " >/dev/null 2>&1";
+    "./gdiff sketch -k 27 -w 31 -h 11 --frac 0.5 -i " + ref_fa.string() + " -o " + fx.ref.string() + " >/dev/null 2>&1";
   if (std::system(cmd.c_str()) != 0) return {};
   return fx;
 }

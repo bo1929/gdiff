@@ -54,10 +54,9 @@ Output: query coordinates and distance for each window against each reference.
 
 Output: one row per interval and reference.
 The column `threshold` is the cutoff the interval was found at, `side` is `low` or `high` relative to the whole-sequence distance (`d_seq`), `d` is the interval's own distance, and `p_tail` is its fitted tail probability.
-Each reference also gets one whole-sequence row with `threshold = NA`, `side = -`, `start = 1`, `end = L`.
 
 Look near **49,276-52,521 bp** on `AG-899-N21_NODE_6`: distances to the donor drop, while those to the same-species reference rise or have no estimate.
-The closest `AG-893-E15` interval has `d ≈ 0.012`, about 18x lower than the whole contig (`d ≈ 0.214`).
+The closest `AG-893-E15` interval has `d ≈ 0.012`, about 18x lower than the whole contig (`d ≈ 0.216`).
 
 To view the reported intervals:
 

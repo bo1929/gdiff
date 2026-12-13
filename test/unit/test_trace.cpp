@@ -128,7 +128,7 @@ namespace {
 
   bool sketch(const std::string& args)
   {
-    return std::system(("./gdiff sketch -k 27 -w 31 -h 11 " + args + " >/dev/null 2>&1").c_str()) == 0;
+    return std::system(("./gdiff sketch -k 27 -w 31 -h 11 --frac 0.5 " + args + " >/dev/null 2>&1").c_str()) == 0;
   }
 
   const fixture_t& fixture()

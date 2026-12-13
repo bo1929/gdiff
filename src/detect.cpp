@@ -152,19 +152,11 @@ namespace {
     uint64_t enmers = 0;
   };
 
-  struct seq_scan_t
-  {
-    size_t qix = 0;
-    double d_fw = nanx();
-    double d_rc = nanx();
-  };
-
   struct contig_result_t
   {
     window_values_t fw;
     window_values_t rc;
     vec<detection_t> detections_v;
-    seq_scan_t seq;
   };
 
   struct reference_t
@@ -176,7 +168,6 @@ namespace {
     window_values_t values_fw;
     window_values_t values_rc;
     vec<detection_t> detections_v;
-    vec<seq_scan_t> seq_scans_v;
   };
 
   struct query_enmers_t
@@ -312,7 +303,7 @@ namespace {
     LLH<double> llh = make_llhf(sketch, opts.hdist_th, sketch.get_spurious_f(opts.hdist_th));
     const double d_floor = min_estimable_distance(llh, tau);
     const double d_ceiling = max_estimable_distance(llh, tau);
-    return {std::move(sketch), std::move(llh), d_floor, d_ceiling, {}, {}, {}, {}};
+    return {std::move(sketch), std::move(llh), d_floor, d_ceiling, {}, {}, {}};
   }
 
   bool write_detection(std::ostream& os,
@@ -355,52 +346,6 @@ namespace {
     return true;
   }
 
-  bool write_contig(std::ostream& os,
-                    const seq_scan_t& seq,
-                    const query_info_t& query,
-                    const reference_t& ref,
-                    const bmodel_t& model_fw,
-                    const bmodel_t& model_rc,
-                    bool canonical,
-                    double tail_prob)
-  {
-    double d = nanx();
-    bool rc = false;
-    if (canonical) {
-      d = seq.d_fw;
-    } else if (is_valid_distance(seq.d_fw) && (!is_valid_distance(seq.d_rc) || seq.d_fw <= seq.d_rc)) {
-      d = seq.d_fw;
-    } else {
-      d = seq.d_rc;
-      rc = true;
-    }
-    if (!is_valid_distance(d)) return false;
-
-    const bmodel_t& model = rc ? model_rc : model_fw;
-    if (!model.ok) return false;
-
-    const double tails[2] = {model.tail(false, d), model.tail(true, d)};
-    double tail = nanx();
-    for (const double candidate : tails) {
-      if (!std::isfinite(candidate) || candidate < 0.0 || candidate > 1.0 || candidate > tail_prob) continue;
-      if (!std::isfinite(tail) || candidate < tail) tail = candidate;
-    }
-    if (!std::isfinite(tail)) return false;
-
-    tsv_row row(os);
-    row(query.qid)(1)(query.len)(query.len);
-    if (!canonical) {
-      row(rc ? '-' : '+');
-      row(1u); // the selected strand is the closer one
-    }
-    row(ref.sketch.get_rname())("NA")("-");
-    put_num(row, d);
-    put_num(row, d);
-    put_num(row, tail);
-    os << '\n';
-    return true;
-  }
-
   uint64_t write_reference(std::ostream& os,
                            const reference_t& ref,
                            const vec<query_info_t>& queries_v,
@@ -418,8 +363,6 @@ namespace {
     for (const detection_t& di : ref.detections_v)
       if (write_detection(os, di, queries_v[di.qix], ref, model_fw, model_rc, canonical, k, opts.bin_shift, opts.tail_prob))
         ++ndetection;
-    for (const seq_scan_t& seq : ref.seq_scans_v)
-      if (write_contig(os, seq, queries_v[seq.qix], ref, model_fw, model_rc, canonical, opts.tail_prob)) ++ndetection;
     return ndetection;
   }
 
@@ -728,7 +671,6 @@ void DetectSC::detect()
         di.strand = scan.rc ? report_strand(di.rc, strand_diff) : '.';
         result.detections_v.push_back(di);
       }
-      result.seq = {qix, scan.d_fw, scan.d_rc};
     });
 
     for (uint32_t r = 0; r < batch_n; ++r) {
@@ -738,7 +680,6 @@ void DetectSC::detect()
         ref.values_fw.merge(result.fw);
         if (!canonical) ref.values_rc.merge(result.rc);
         ref.detections_v.insert(ref.detections_v.end(), result.detections_v.begin(), result.detections_v.end());
-        ref.seq_scans_v.push_back(result.seq);
       }
       ndetection += write_reference(os, ref, queries_v, canonical, k, params);
 
@@ -803,7 +744,7 @@ DetectSC::DetectSC(CLI::App& sc)
     ->required()
     ->check(url_validator | CLI::ExistingFile);
   sc.add_option("sketch-path", sketch_path, "Reference sketch <path>")->required()->check(CLI::ExistingFile);
-  sc.add_option("-l", params.tau, "Window and minimum interval length in k-mers, rounded to whole bins")
+  sc.add_option("-l", params.tau, "Window and minimum interval length, rounded to whole bins")
     ->required()
     ->check(CLI::PositiveNumber);
   sc.add_option("-b,--bin-shift",

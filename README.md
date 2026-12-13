@@ -39,10 +39,10 @@ Reported coordinates are 1-based and inclusive.
 gdiff sketch reference.fasta -o reference.gds
 ```
 
-Sketches use canonical *k*-mers by default (`k=23`, `w=23`, `h=9`, `--frac 0.5`) and store a random sample of 500 windows of 333 *k*-mers for `dist`.
+Sketches use canonical *k*-mers by default (`k=23`, `w=23`, `h=9`, `--frac 0.33`) and store a random sample of 500 windows of 333 *k*-mers for `dist`.
 Use `-l 0` to omit the windows if you only need `detect` or `roll`; in this case the resulting sketch will be smaller.
 
-Recommended: `--frac 0.33 -k 23` for `dist` and `--frac 1.00 -k 25 -w 29` for `roll` and `detect`; these are only suggestions, any sketch works for any analysis.
+Recommended: `--frac 0.33 -k 23` for `dist` and `--frac 1.00 -k 23 -w 24` for `roll` and `detect`; these are only suggestions, any sketch works for any analysis.
 
 Multiple genomes can share one container. Each input file becomes a separate sketch:
 
@@ -81,7 +81,7 @@ gdiff roll query.fasta reference.gds -l 1000 -s 200 -o window_distances.tsv
 Use `-l` for the window length in k-mers and `-s` for the step in bases. The step defaults to `-l`. Coordinates are based on the query.
 Make sure to use multi-threading if you have resources available.
 
-### Detect interval and whole-sequence outliers
+### Detecting outlier intervals
 
 ```bash
 gdiff detect query.fasta reference.gds -l 500 -o outlier_intervals.tsv

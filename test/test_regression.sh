@@ -523,21 +523,14 @@ cmp -s "$WORK/detect.data" "$WORK/detect_repeat.data" || fail "detect output is 
 if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
   NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
   {
-    if ($(col["threshold"]) == "NA") {
-      if ($(col["start"]) != 1 || $(col["end"]) != $(col["L"])) bad = 1
-      else if ($(col["side"]) != "-") bad = 2
-      else if ($(col["p_tail"]) == "NA" ||
-               $(col["p_tail"]) + 0 < 0 || $(col["p_tail"]) + 0 > 1) bad = 3
-    } else {
-      th = $(col["threshold"]) + 0
-      ds = $(col["d_seq"]) + 0
-      if (th != 0.02 && th != 0.3) bad = 4
-      else if (th <= ds && $(col["side"]) != "low") bad = 5
-      else if (th > ds && $(col["side"]) != "high") bad = 6
-      else if ($(col["start"]) < 1 || $(col["end"]) > $(col["L"])) bad = 7
-      else if ($(col["p_tail"]) != "NA" &&
-               ($(col["p_tail"]) + 0 < 0 || $(col["p_tail"]) + 0 > 1)) bad = 8
-    }
+    th = $(col["threshold"]) + 0
+    ds = $(col["d_seq"]) + 0
+    if (th != 0.02 && th != 0.3) bad = 4
+    else if (th <= ds && $(col["side"]) != "low") bad = 5
+    else if (th > ds && $(col["side"]) != "high") bad = 6
+    else if ($(col["start"]) < 1 || $(col["end"]) > $(col["L"])) bad = 7
+    else if ($(col["p_tail"]) != "NA" &&
+             ($(col["p_tail"]) + 0 < 0 || $(col["p_tail"]) + 0 > 1)) bad = 8
   }
   END { exit bad ? 1 : 0 }'; then
   fail "a detect record carried an unexpected threshold, side, coordinate, or tail"
@@ -603,8 +596,7 @@ ntrim="$(strip_comments "$WORK/map_trim.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')
 [ "$ntrim" -le "$nfull" ] || fail "map core reported more rows ($ntrim > $nfull)"
 echo "PASS: map core"
 
-# The same containment rule for detect interval rows; whole-sequence rows (threshold NA) pass
-# through untouched.
+# The same containment rule for detect interval rows.
 "$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 --flanking \
   "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_full.tsv" 2>/dev/null \
   || fail "detect --flanking failed"
