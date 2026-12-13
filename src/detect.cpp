@@ -232,14 +232,6 @@ namespace {
     os << '\n';
   }
 
-  // The estimable model bounds for this reference: the floor (all matches) and the ceiling
-  // (one hit at --hdist-th, everything else a miss).
-  void write_bounds(std::ostream& os, const reference_t& ref)
-  {
-    meta_row meta(os, "bounds", ref.sketch.get_rname());
-    meta.value(ref.d_floor).value(ref.d_ceiling);
-  }
-
   void warn_tail(const str& rname, const bmodel_t& model, bool needed)
   {
     const auto emit = [&](const str& why) {
@@ -388,26 +380,25 @@ namespace {
     if (!model.ok) return false;
 
     const double tails[2] = {model.tail(false, d), model.tail(true, d)};
-    bool wrote = false;
-    for (size_t ix = 0; ix < 2; ++ix) {
-      const side s = ix == 0 ? side::low : side::high;
-      const double tail = tails[ix];
-      if (!std::isfinite(tail) || tail < 0.0 || tail > 1.0 || tail > tail_prob) continue;
-
-      tsv_row row(os);
-      row(query.qid)(1)(query.len)(query.len);
-      if (!canonical) {
-        row(rc ? '-' : '+');
-        row(1u); // the selected strand is the closer one
-      }
-      row(ref.sketch.get_rname())("NA")(side_name(s));
-      put_num(row, d);
-      put_num(row, d);
-      put_num(row, tail);
-      os << '\n';
-      wrote = true;
+    double tail = nanx();
+    for (const double candidate : tails) {
+      if (!std::isfinite(candidate) || candidate < 0.0 || candidate > 1.0 || candidate > tail_prob) continue;
+      if (!std::isfinite(tail) || candidate < tail) tail = candidate;
     }
-    return wrote;
+    if (!std::isfinite(tail)) return false;
+
+    tsv_row row(os);
+    row(query.qid)(1)(query.len)(query.len);
+    if (!canonical) {
+      row(rc ? '-' : '+');
+      row(1u); // the selected strand is the closer one
+    }
+    row(ref.sketch.get_rname())("NA")("-");
+    put_num(row, d);
+    put_num(row, d);
+    put_num(row, tail);
+    os << '\n';
+    return true;
   }
 
   uint64_t write_reference(std::ostream& os,
@@ -420,7 +411,6 @@ namespace {
     const bmodel_t model_fw = ref.values_fw.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
     const bmodel_t model_rc =
       canonical ? bmodel_t{} : ref.values_rc.fit(ref.llh, ref.d_floor, ref.d_ceiling, opts.sample_size);
-    write_bounds(os, ref);
     warn_tail(ref.sketch.get_rname(), model_fw, needs_tail(ref.detections_v, false));
     if (!canonical) warn_tail(ref.sketch.get_rname(), model_rc, needs_tail(ref.detections_v, true));
 

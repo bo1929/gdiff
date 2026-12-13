@@ -42,6 +42,8 @@ gdiff sketch reference.fasta -o reference.gds
 Sketches use canonical *k*-mers by default (`k=23`, `w=23`, `h=9`, `--frac 0.5`) and store a random sample of 500 windows of 333 *k*-mers for `dist`.
 Use `-l 0` to omit the windows if you only need `detect` or `roll`; in this case the resulting sketch will be smaller.
 
+Recommended: `--frac 0.33 -k 23` for `dist` and `--frac 1.00 -k 25 -w 29` for `roll` and `detect`; these are only suggestions, any sketch works for any analysis.
+
 Multiple genomes can share one container. Each input file becomes a separate sketch:
 
 ```bash

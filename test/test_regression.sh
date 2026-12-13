@@ -503,7 +503,6 @@ detect_once() { # $1 = output file
 
 detect_once "$WORK/detect.tsv" || fail "detect failed"
 has_records "$WORK/detect.tsv" || fail "detect produced no records"
-grep -q '^# bounds	' "$WORK/detect.tsv" || fail "detect omitted the # bounds line"
 grep -q '^# window_model	' "$WORK/detect.tsv" && fail "detect still reports a # window_model line"
 [ "$(strip_comments "$WORK/detect.tsv" | head -n 1)" = \
   "$(printf 'seq\tstart\tend\tL\treference\tthreshold\tside\td\td_seq\tp_tail')" ] ||
@@ -526,7 +525,7 @@ if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
   {
     if ($(col["threshold"]) == "NA") {
       if ($(col["start"]) != 1 || $(col["end"]) != $(col["L"])) bad = 1
-      else if ($(col["side"]) != "low" && $(col["side"]) != "high") bad = 2
+      else if ($(col["side"]) != "-") bad = 2
       else if ($(col["p_tail"]) == "NA" ||
                $(col["p_tail"]) + 0 < 0 || $(col["p_tail"]) + 0 > 1) bad = 3
     } else {
