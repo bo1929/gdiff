@@ -9,10 +9,10 @@ from .data import Selection, Table, read_annotations
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Static, offline plots of gdiff map, detect, roll, dist, and sampled distances.")
+        description="Static, offline plots of gdiff detect, roll, dist, and sampled distances.")
     parser.add_argument("input", type=Path, nargs="+",
                         help="gdiff TSV or TSV.gz; an optional second positional file adds its "
-                             "tracks to the same position axis (map over roll, or roll over map)")
+                             "tracks to the same position axis (detect over roll, or roll over detect)")
     parser.add_argument("-o", "--output", type=Path,
                         help="HTML (default, next to the input), PNG, or SVG")
     parser.add_argument("--seq", help="exact sequence name for positional plots; without it the "
@@ -48,9 +48,6 @@ def main(argv=None):
         parser.exit(2, f"gvizz: {error}; install dependencies with python -m pip install -r gvizz/requirements.txt\n")
     except (ValueError, OSError, EOFError) as error:
         parser.exit(2, f"gvizz: {error}\n")
-    print(f"{output}: {table.kind}, {report.rows:,}/{report.total:,} rows; {output.stat().st_size / 1024:.0f} KiB")
-    for note in report.notes:
-        print(note)
     return 0
 
 

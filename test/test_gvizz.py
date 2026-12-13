@@ -333,8 +333,8 @@ class ModeTests(unittest.TestCase):
         for needle in ('gvizz-data', 'id="prev"', 'id="next"', 'id="filters"', 'id="plot"'):
             self.assertIn(needle, html)
         self.assertNotIn('class="card"', html)
-        self.assertIn('invocation: gdiff roll', html)
-        self.assertIn('lower distance is drawn on top', html)
+        self.assertNotIn('Plot details', html)
+        self.assertNotIn('invocation: gdiff roll', html)
 
     def test_cli_requires_seq_for_figure_output_and_writes_html_without_it(self):
         from gvizz.cli import main

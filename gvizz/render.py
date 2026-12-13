@@ -1,7 +1,6 @@
 """Static plots: exact-coordinate interval tracks, empirical CDFs, pair matrices.
 
-Notation follows the Gdiff paper: D-hat is a distance estimate, pi the tail
-level, and theta_pi / theta_{1-pi} the lower/upper distance thresholds.
+Notation follows the Gdiff paper: D-hat is a distance estimate.
 """
 
 import base64
@@ -493,11 +492,7 @@ def write_report(report, table, output):
         finally:
             plt.close(fig)
         return
-    notes = "".join(f"<li>{escape(note)}</li>" for note in report.notes)
-    provenance = escape("\n".join(table.provenance))
     heading = escape(report.heading or TITLES[report.kind])
-    details = (f'<details><summary>Plot details and input provenance</summary><ul>{notes}</ul>'
-               f'<pre>{provenance or "No provenance comments in input."}</pre></details>')
     head = f'''<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>gvizz · {heading}</title>
@@ -517,8 +512,7 @@ svg {{display:block;width:100%;background:white;border:1px solid #e1e7ec;border-
 .lab {{font:11px system-ui,sans-serif;fill:#465767}} .sym {{font:10px system-ui,sans-serif;fill:#637382}}
 .tick {{font:9px system-ui,sans-serif;fill:#637382}} .gene {{font:8px system-ui,sans-serif;fill:#465767}}
 figure {{margin:0 0 20px;padding:14px;background:white;border:1px solid #e1e7ec;border-radius:10px}}
-img {{display:block;width:100%;height:auto}} details {{font-size:13px;color:#526575;border-top:1px solid #dde4ea;padding-top:14px;margin-top:18px}}
-summary {{cursor:pointer;font-weight:600}} li {{margin:6px 0}} pre {{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:14px}}
+img {{display:block;width:100%;height:auto}}
 </style>
 <header><div class="kind">GVIZZ / {escape(report.kind.upper())}</div>
 <h1>{heading}</h1><p class="meta">{escape(table.path.name)} · {escape(report.title)}</p></header>
@@ -532,7 +526,6 @@ summary {{cursor:pointer;font-weight:600}} li {{margin:6px 0}} pre {{white-space
 <span id="zoomlabel"></span></div>
 <div id="filters"></div>
 <svg id="plot" role="img" aria-label="interval tracks"></svg>
-{details}
 <script id="gvizz-data" type="application/json">{payload}</script>
 <script>{VIEWER_JS}</script></html>''', encoding="utf-8")
         return
@@ -542,4 +535,4 @@ summary {{cursor:pointer;font-weight:600}} li {{margin:6px 0}} pre {{white-space
     finally:
         plt.close(fig)
     output.write_text(head + f'<figure><img alt="{heading}" src="data:image/png;base64,{encoded}"></figure>'
-                             f'{details}</html>', encoding="utf-8")
+                             '</html>', encoding="utf-8")

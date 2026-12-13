@@ -65,7 +65,7 @@ def summarize(table, selection, overlay=None, annotations=None, heading=None):
         overlay_by_seq, oview, orows = {}, None, 0
         if overlay is not None:
             if overlay.kind == table.kind:
-                raise ValueError("overlay input must be a different kind (map over roll, or roll over map)")
+                raise ValueError("overlay input must be a different kind (detect over roll, or roll over detect)")
             oview = inspect(overlay, selection)
             overlay_by_seq = {s: {key: [] for key in oview.groups[s]} for s in oview.lengths}
             orows = 0
