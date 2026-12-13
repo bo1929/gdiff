@@ -3,18 +3,9 @@ set -euo pipefail
 
 # End-to-end regression for gdiff.
 #
-# Phase 1 pins `map` against the committed ground truth in gt/, comparing the complete row
-# (column header included) rather than a stable prefix:
-#   gt/*.enum.txt  -- expected per-lane enumeration output (--flanking, i.e. the merged intervals)
-# The golden phase passes fixed distance cutoffs through --thresholds, so the ground truth is
-# independent of the background detection; the --levels path is covered by the phase 4
-# invariants instead.
-# A legitimate change to any column, including the significance ones, means regenerating gt/:
-# delete the files and re-run, and the bootstrap below rewrites them.
-#
-# The later phases are self-validating: they assert invariants (option equivalence, thread
-# invariance, round trips, refused inputs) rather than comparing against new golden files, so
-# they widen coverage without adding ground truth to maintain.
+# The phases are self-validating: they assert invariants (option equivalence, thread invariance,
+# round trips, refused inputs) rather than comparing against golden files, so they widen coverage
+# without adding ground truth to maintain.
 #
 # Everything is written under one scratch directory that is removed on exit, so a run never
 # leaves files in the repository and an interrupted run cleans up after itself.
@@ -24,9 +15,8 @@ cd "$SCRIPT_DIR"
 
 GDIFF="../gdiff"
 NPROC="${NPROC:-4}"
-# Pin every parameter that feeds downstream output, so the committed gt/ files stay valid when a
-# default changes: -k/-w/-h plus --frac and -l (the sampled-window length) for the sketches, and
-# -b 1 in the map option sets below (gt/ predates the map -b default changing to 3).
+# Pin the sketch parameters so a default change cannot silently alter the results the phases
+# assert on: -k/-w/-h plus --frac and -l (the sampled-window length).
 SKETCHING_OPTS="-k 27 -w 31 -h 11 --frac 1.0 -l 500"
 
 if [ ! -x "$GDIFF" ]; then
@@ -55,7 +45,7 @@ strip_comments() { grep -v '^#' "$1" || true; }
 # True when an output holds at least one data line, i.e. more than its provenance header.
 has_data() { [ -n "$(strip_comments "$1")" ]; }
 
-# True when a map TSV holds at least one record, i.e. more than its column header.
+# True when a TSV holds at least one record, i.e. more than its column header.
 has_records() { [ -n "$(strip_comments "$1" | awk 'NR == 2 { print; exit }')" ]; }
 
 first_query="$(cut -f1 genome_pairs.txt | head -n 1)"
@@ -72,88 +62,10 @@ while read -r name; do
 done < genome_names.txt
 wait
 
-# -- Phase 1: per-lane enumeration ----------------------------------------------
-echo "=== Phase 1: enumeration regression ==="
-mkdir -p "$WORK/est"
-ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 10000 --flanking"
-while IFS=$'\t' read -r query ref; do
-  "$GDIFF" map $ENUM_OPTS \
-    "genomes/${query}.fna.gz" \
-    "$WORK/sketches/${ref}.gs" \
-    -o "$WORK/est/query_${query}-ref_${ref}.enum.txt" 2>/dev/null &
-  wait_slot
-done < genome_pairs.txt
-wait
-
-ENUM_FAIL=0
-ENUM_DETAIL=""
-ENUM_GT_MISSING=0
-ENUM_WITH_RECORDS=0
-while IFS=$'\t' read -r query ref; do
-  gt_f="gt/query_${query}-ref_${ref}.enum.txt"
-  es_f="$WORK/est/query_${query}-ref_${ref}.enum.txt"
-  if [ -s "$es_f" ] && has_records "$es_f"; then
-    ENUM_WITH_RECORDS=$((ENUM_WITH_RECORDS + 1))
-  fi
-  if [ ! -f "$gt_f" ]; then
-    ENUM_GT_MISSING=1
-    continue
-  fi
-  strip_comments "$es_f" > "$WORK/est_enum"
-  if ! diff -q "$WORK/est_enum" "$gt_f" >/dev/null 2>&1; then
-    ENUM_FAIL=1
-    ENUM_DETAIL+="  differs: $es_f vs $gt_f\n"
-  fi
-done < genome_pairs.txt
-# A divergent pair may legitimately stay silent at the pinned cutoffs - its header-only report
-# is then the ground truth, pinning the absence of calls - but a silent whole corpus means the
-# pipeline is broken.
-if [ "$ENUM_WITH_RECORDS" -eq 0 ]; then
-  ENUM_FAIL=1
-  ENUM_DETAIL+="  no pair produced any records\n"
-fi
-
-if [ "$ENUM_GT_MISSING" -eq 1 ] && [ "$ENUM_WITH_RECORDS" -gt 0 ]; then
-  echo "WARN: gt/*.enum.txt not found; generating ground truth from current output."
-  while IFS=$'\t' read -r query ref; do
-    es_f="$WORK/est/query_${query}-ref_${ref}.enum.txt"
-    if [ -s "$es_f" ]; then
-      strip_comments "$es_f" > "gt/query_${query}-ref_${ref}.enum.txt"
-    fi
-  done < genome_pairs.txt
-  ENUM_FAIL=0
-  echo "PASS: enumeration ground truth generated (first run)."
-elif [ "$ENUM_FAIL" -ne 0 ]; then
-  echo "FAIL: enumeration output differs from ground truth"
-  printf "%b" "$ENUM_DETAIL"
-else
-  echo "PASS: enumeration"
-fi
-
-# -- Phase 3: refused inputs ---------------------------------------------------
-echo "=== Phase 3: refused inputs ==="
-rejects() { # $1 = label, rest = map arguments; the run must fail
-  local why="$1"
-  shift
-  if "$GDIFF" map "$@" >/dev/null 2>&1; then
-    fail "map accepted $why"
-  fi
-}
+# -- Phase 1: refused inputs ---------------------------------------------------
+echo "=== Phase 1: refused inputs ==="
 refused_query="genomes/${first_query}.fna.gz"
 refused_ref="$WORK/sketches/${first_ref}.gs"
-rejects "unsupported --hdist-th 8" --hdist-th 8 --thresholds 0.1 -l 9900 "$refused_query" "$refused_ref"
-# --thresholds packs one lane per value: at most 8 fit the register, every value must sit in
-# (0, 1), values must be unique, and the option replaces --levels rather than joining it.
-rejects "nine threshold lanes" --thresholds 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 -l 9900 "$refused_query" "$refused_ref"
-rejects "duplicate thresholds" --thresholds 0.1 0.1 -l 9900 "$refused_query" "$refused_ref"
-rejects "an out-of-domain threshold" --thresholds 1.5 -l 9900 "$refused_query" "$refused_ref"
-rejects "--thresholds together with --levels" --thresholds 0.1 --levels 0.05 -l 9900 "$refused_query" "$refused_ref"
-# --levels budgets two thresholds per level and caps the list at four.
-rejects "five levels" --levels 0.1 0.05 0.01 0.005 0.001 -l 9900 "$refused_query" "$refused_ref"
-rejects "a missing reference container" --thresholds 0.1 -l 9900 "$refused_query" "$WORK/does_not_exist.gs"
-# A p-value needs a usable pool: at least 100 background windows.
-rejects "--sample-size 50, below the minimum pool" --thresholds 0.1 -l 9900 --sample-size 50 "$refused_query" "$refused_ref"
-rejects "--levels with --sample-size 0" --levels 0.1 0.05 -l 9900 --sample-size 0 "$refused_query" "$refused_ref"
 # detect budgets automatic thresholds: --probes is bounded to [2, 16].
 if "$GDIFF" detect --probes 1 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
   fail "detect accepted --probes 1"
@@ -161,97 +73,14 @@ fi
 if "$GDIFF" detect --probes 17 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
   fail "detect accepted --probes 17"
 fi
-# Neither command has --independent-levels any more; both enumerate every threshold.
+# detect has no --independent-levels any more; it enumerates every threshold.
 if "$GDIFF" detect --independent-levels -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
   fail "detect still accepts --independent-levels"
 fi
-if "$GDIFF" map --independent-levels -l 9900 --thresholds 0.1 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
-  fail "map still accepts --independent-levels"
-fi
 echo "PASS: refused inputs"
 
-# -- Phase 4: map option equivalence ------------------------------------------
-echo "=== Phase 4: map option equivalence ==="
-MAP_BASE="-l 9900 --hdist-th 4 --sample-size 1000"
-map_once() { # $1 = output file, rest = extra options
-  local out="$1"
-  shift
-  "$GDIFF" map "$@" $MAP_BASE "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-    > "$out" 2>/dev/null
-}
-
-map_once "$WORK/map_ref.tsv" --levels 0.05 0.01 0.005
-strip_comments "$WORK/map_ref.tsv" > "$WORK/map_ref.data"
-has_records "$WORK/map_ref.tsv" || fail "map produced no records at all"
-
-# -o must write exactly what stdout would.
-"$GDIFF" map -o "$WORK/map_o.tsv" --levels 0.05 0.01 0.005 $MAP_BASE \
-  "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" >/dev/null 2>&1
-strip_comments "$WORK/map_o.tsv" > "$WORK/map_o.data"
-cmp -s "$WORK/map_ref.data" "$WORK/map_o.data" || fail "map -o differs from the stdout report"
-
-# A multi-value option immediately before the positionals must not swallow them (regression:
-# the following -o became unreachable and the run died with "query-path is required"). Both
-# option families carry the trap.
-"$GDIFF" map --levels 0.05 0.01 0.005 "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-  -o "$WORK/map_levels_first_o.tsv" $MAP_BASE >/dev/null 2>&1 \
-  || fail "map --levels before the positionals with -o failed"
-strip_comments "$WORK/map_levels_first_o.tsv" > "$WORK/map_levels_first_o.data"
-cmp -s "$WORK/map_ref.data" "$WORK/map_levels_first_o.data" \
-  || fail "map --levels before the positionals differs from the reference report"
-
-"$GDIFF" map --thresholds 0.02 0.3 "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-  -o "$WORK/map_th_first_o.tsv" $MAP_BASE >/dev/null 2>&1 \
-  || fail "map --thresholds before the positionals with -o failed"
-has_records "$WORK/map_th_first_o.tsv" || fail "--thresholds before the positionals produced no output"
-
-# The worker count must not change the records.
-"$GDIFF" --num-threads 4 map --levels 0.05 0.01 0.005 $MAP_BASE \
-  "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" > "$WORK/map_t4.tsv" 2>/dev/null
-strip_comments "$WORK/map_t4.tsv" > "$WORK/map_t4.data"
-cmp -s "$WORK/map_ref.data" "$WORK/map_t4.data" || fail "map output depends on --num-threads"
-
-# --levels resolves its own thresholds from the background and must stay well formed: each
-# level places at most one low and one high lane, so three levels fit at most 6 of the 8.
-nlanes="$(
-  "$GDIFF" map --levels 0.05 0.01 0.005 "genomes/${first_query}.fna.gz" \
-    "$WORK/sketches/${first_ref}.gs" $MAP_BASE 2>/dev/null |
-    awk '/^# threshold\t/ { n++ } END { print n + 0 }'
-)"
-[ "$nlanes" -ge 2 ] && [ "$nlanes" -le 6 ] || fail "--levels ran $nlanes lanes, expected 2 to 6"
-
-# Four levels are allowed and can fill all eight lanes.
-"$GDIFF" map --levels 0.1 0.05 0.01 0.005 "genomes/${first_query}.fna.gz" \
-  "$WORK/sketches/${first_ref}.gs" $MAP_BASE > "$WORK/map_lv4.tsv" 2>/dev/null \
-  || fail "map rejected four --levels"
-nlanes4="$(awk '/^# threshold\t/ { n++ } END { print n + 0 }' "$WORK/map_lv4.tsv")"
-[ "$nlanes4" -ge 2 ] && [ "$nlanes4" -le 8 ] || fail "four levels ran $nlanes4 lanes, expected 2 to 8"
-
-# --thresholds places the given cutoffs verbatim: every record must name one of them, carry no
-# pi (no level placed it), and sit on the side of the background median its value implies.
-map_once "$WORK/map_th.tsv" --thresholds 0.02 0.3
-has_records "$WORK/map_th.tsv" || fail "map --thresholds produced no output"
-if ! strip_comments "$WORK/map_th.tsv" | awk -F'\t' '
-  NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
-  {
-    th = $(col["threshold"]) + 0
-    dn = $(col["d_null"]) + 0
-    if (th != 0.02 && th != 0.3) bad = 1
-    else if ($(col["pi"]) != "NA") bad = 2
-    else if (th <= dn && $(col["side"]) != "low") bad = 3
-    else if (th > dn && $(col["side"]) != "high") bad = 4
-  }
-  END { exit bad ? 1 : 0 }'; then
-  fail "a --thresholds record carried an unexpected threshold, pi, or side"
-fi
-
-# -b is an alternate mode, not a failure.
-map_once "$WORK/map_b2.tsv" --thresholds 0.02 0.3 -b 2
-has_records "$WORK/map_b2.tsv" || fail "map -b 2 produced no output"
-echo "PASS: map option equivalence"
-
-# -- Phase 5: dist -------------------------------------------------------------
-echo "=== Phase 5: dist ==="
+# -- Phase 2: dist -------------------------------------------------------------
+echo "=== Phase 2: dist ==="
 sketch_a="$WORK/sketches/${names[0]}.gs"
 sketch_b="$WORK/sketches/${names[1]}.gs"
 
@@ -301,8 +130,8 @@ strip_comments "$WORK/dist_samples.tsv" | head -n 1 | grep -q "strand" &&
   fail "dist --output-samples kept a strand column for a canonical sketch"
 echo "PASS: dist"
 
-# -- Phase 6: roll -------------------------------------------------------------
-echo "=== Phase 6: roll ==="
+# -- Phase 3: roll -------------------------------------------------------------
+echo "=== Phase 3: roll ==="
 "$GDIFF" roll -l 100 -s 500 "genomes/${first_query}.fna.gz" "$sketch_a" > "$WORK/roll.tsv" 2>/dev/null
 has_data "$WORK/roll.tsv" || fail "roll produced no output"
 [ "$(strip_comments "$WORK/roll.tsv" | head -n 1 | cut -f1)" = "seq" ] || fail "roll header changed"
@@ -317,8 +146,8 @@ strip_comments "$WORK/roll_o.tsv" > "$WORK/roll_o.data"
 cmp -s "$WORK/roll.data" "$WORK/roll_o.data" || fail "roll -o differs from the stdout report"
 echo "PASS: roll"
 
-# -- Phase 7: merge and info ---------------------------------------------------
-echo "=== Phase 7: merge and info ==="
+# -- Phase 4: merge and info ---------------------------------------------------
+echo "=== Phase 4: merge and info ==="
 "$GDIFF" merge "$sketch_a" "$sketch_b" -o "$WORK/merged.gs" >/dev/null 2>&1
 "$GDIFF" info "$WORK/merged.gs" > "$WORK/info.txt" 2>/dev/null
 
@@ -345,14 +174,14 @@ fi
 [ -e "$WORK/refused.gs" ] && fail "a refused merge left an output file behind"
 echo "PASS: merge and info"
 
-# -- Phase 8: provenance header ------------------------------------------------
-echo "=== Phase 8: provenance header ==="
+# -- Phase 5: provenance header ------------------------------------------------
+echo "=== Phase 5: provenance header ==="
 # Text outputs carry the two lines in the data stream; sketch and merge write a binary container,
 # so theirs go to stderr.
-for probe in map dist roll info; do
+for probe in detect dist roll info; do
   case "$probe" in
-    map)  "$GDIFF" map --thresholds 0.1 $MAP_BASE "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-            > "$WORK/prov_$probe.txt" 2>/dev/null ;;
+    detect) "$GDIFF" detect -l 500 --thresholds 0.1 "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+              > "$WORK/prov_$probe.txt" 2>/dev/null ;;
     dist) "$GDIFF" dist "$sketch_a" "$sketch_b" > "$WORK/prov_$probe.txt" 2>/dev/null ;;
     roll) "$GDIFF" roll -l 100 -s 500 "genomes/${first_query}.fna.gz" "$sketch_a" \
             > "$WORK/prov_$probe.txt" 2>/dev/null ;;
@@ -376,47 +205,11 @@ for probe in sketch merge; do
 done
 echo "PASS: provenance header"
 
-# -- Phase 9: map output schema ------------------------------------------------
-echo "=== Phase 9: map output schema ==="
-# `map` names its columns so `gvizz.py` can find them by name instead of by position; the
-# strand-aware variant is not covered by the gt/ files above.
-EXPECT_AGNOSTIC="seq start end L reference pi threshold side interval_len n_kmers d d_seq d_null delta d_null_min d_null_max d_floor d_ceiling at_floor at_ceiling p_interval q_interval p_gamma"
-EXPECT_AWARE="seq start end L strand C reference pi threshold side interval_len n_kmers d d_seq d_null delta d_null_min d_null_max d_floor d_ceiling at_floor at_ceiling p_interval q_interval p_gamma"
-
-agnostic_header="$(strip_comments "$WORK/map_ref.tsv" | head -n 1 | tr '\t' ' ')"
-[ "$agnostic_header" = "$EXPECT_AGNOSTIC" ] || fail "strand-agnostic map header changed: $agnostic_header"
-
-"$GDIFF" sketch -k 27 -w 31 -h 11 --no-canonical -i "genomes/${first_query}.fna.gz" \
-  -o "$WORK/aware.gs" >/dev/null 2>&1
-"$GDIFF" map --thresholds 0.1 -l 9900 --hdist-th 4 --sample-size 100 "genomes/${first_query}.fna.gz" \
-  "$WORK/aware.gs" > "$WORK/aware.tsv" 2>/dev/null
-aware_header="$(strip_comments "$WORK/aware.tsv" | head -n 1 | tr '\t' ' ')"
-[ "$aware_header" = "$EXPECT_AWARE" ] || fail "strand-aware map header changed: $aware_header"
-
-# Every data row carries as many fields as its header.
-for probe in map_ref aware; do
-  fields="$(strip_comments "$WORK/$probe.tsv" | head -n 1 | awk -F'\t' '{print NF}')"
-  bad="$(strip_comments "$WORK/$probe.tsv" | awk -F'\t' -v n="$fields" 'NF != n' | wc -l | tr -d ' ')"
-  [ "$bad" = "0" ] || fail "$probe has $bad row(s) whose field count differs from the header"
-done
-
-# The thresholds used lead the output as tab-separated comment lines: threshold, reference, side,
-# distance, pi.
-nth="$(grep -c '^# threshold	' "$WORK/map_ref.tsv" || true)"
-[ "$nth" -ge 1 ] || fail "map wrote no '# threshold' comment lines"
-bad="$(grep '^# threshold	' "$WORK/map_ref.tsv" | awk -F'\t' 'NF != 5 || ($3 != "low" && $3 != "high") || $5 + 0 <= 0' | wc -l | tr -d ' ')"
-[ "$bad" = "0" ] || fail "$bad '# threshold' line(s) are not 'threshold ref side distance pi'"
-
-# --thresholds at or above UB (0.5) are refused; below the floor they are kept and warned about.
-"$GDIFF" map --thresholds 0.995 $MAP_BASE "genomes/${first_query}.fna.gz" \
-  "$WORK/sketches/${first_ref}.gs" > /dev/null 2>&1 && fail "--thresholds 0.995 was accepted"
-echo "PASS: map output schema"
-
-# -- Phase 10: ambiguous runs split extraction ---------------------------------
+# -- Phase 6: ambiguous runs split extraction ---------------------------------
 # The corpus genomes carry no long ambiguous run, so this builds one: two mutated blocks with a
-# 50-base N run between them, mapped back to the genome's own sketch. Skip handling has to split
+# 50-base N run between them, detected against the genome's own sketch. Skip handling has to split
 # the sequence at the run, so no record may carry data on both sides of it.
-echo "=== Phase 10: N-run splitting ==="
+echo "=== Phase 6: N-run splitting ==="
 gzip -dc "genomes/${first_query}.fna.gz" | awk '
   BEGIN { srand(1) }
   /^>/ { if (n++) exit; print; next }
@@ -432,31 +225,31 @@ gzip -dc "genomes/${first_query}.fna.gz" | awk '
     printf "%s\n", out
   }' > "$WORK/nrun.fa"
 
-nrun_map() {
-  "$GDIFF" map -l 5000 --thresholds 0.45 --hdist-th 4 "$WORK/nrun.fa" "$WORK/sketches/${first_query}.gs" \
-    > "$1" 2>/dev/null
+nrun_detect() {
+  "$GDIFF" detect -l 5000 --thresholds 0.45 --hdist-th 4 --tail-prob 1 \
+    "$WORK/nrun.fa" "$WORK/sketches/${first_query}.gs" > "$1" 2>/dev/null
 }
-nrun_map "$WORK/nrun.tsv" || fail "map failed on an N-run query"
+nrun_detect "$WORK/nrun.tsv" || fail "detect failed on an N-run query"
 strip_comments "$WORK/nrun.tsv" > "$WORK/nrun.data"
 nrows="$(awk 'NR>1' "$WORK/nrun.data" | wc -l | tr -d ' ')"
-[ "$nrows" -gt 0 ] || fail "map produced no records for an N-run query"
+[ "$nrows" -gt 0 ] || fail "detect produced no records for an N-run query"
 
 # A record may reach a few bases into the run - the k-mers overlapping its start are simply not
 # scored - but none may carry data on both sides of it, and none may leave the sequence.
 if ! awk -F'\t' 'NR>1 { if ($2 <= 19901 && $3 >= 20150) bad=1; if ($2 < 1 || $3 > $4) bad=2 } END { exit bad ? 1 : 0 }' \
   "$WORK/nrun.data"; then
-  fail "a map record crossed the N run or left the sequence"
+  fail "a detect record crossed the N run or left the sequence"
 fi
 # Both mutated blocks must be reported separately, one on each side of the run.
 awk -F'\t' 'NR>1 { if ($2 < 20001) left++; if ($2 > 20050) right++ } END { exit (left > 0 && right > 0) ? 0 : 1 }' \
   "$WORK/nrun.data" || fail "the N run did not separate the two mutated blocks"
 # Same input, same output.
-nrun_map "$WORK/nrun2.tsv" || fail "the second N-run map failed"
-cmp -s "$WORK/nrun.data" <(strip_comments "$WORK/nrun2.tsv") || fail "map output is not stable on an N-run query"
+nrun_detect "$WORK/nrun2.tsv" || fail "the second N-run detect failed"
+cmp -s "$WORK/nrun.data" <(strip_comments "$WORK/nrun2.tsv") || fail "detect output is not stable on an N-run query"
 echo "PASS: N-run splitting"
 
-# -- Phase 11: CLI inputs and output paths --------------------------------------
-echo "=== Phase 11: CLI inputs and output paths ==="
+# -- Phase 7: CLI inputs and output paths --------------------------------------
+echo "=== Phase 7: CLI inputs and output paths ==="
 mkdir -p "$WORK/cli/lists"
 printf '>sample\nACGTTACGAGTCAGCATGTCAGATGCATGGCTACGTACGAGTAACGGT\n' > "$WORK/cli/query.fa"
 printf 'listed\tquery.fa\n' > "$WORK/cli/lists/inputs.txt"
@@ -482,7 +275,7 @@ version="$(cat "$WORK/version.txt")"
 cmp -s "$WORK/help-bare.txt" "$WORK/help.txt" || fail "gdiff without arguments differs from --help"
 [ ! -s "$WORK/help-bare.err" ] || fail "gdiff without arguments wrote to stderr"
 grep -Fq "$version" "$WORK/help.txt" || fail "--help omitted the version"
-for subcommand in sketch map detect dist merge info roll trace; do
+for subcommand in sketch detect dist merge info roll trace; do
   "$GDIFF" "$subcommand" --help > "$WORK/help-$subcommand.txt" || fail "$subcommand --help failed"
   grep -Fq "$version" "$WORK/help-$subcommand.txt" || fail "$subcommand --help omitted the version"
   "$GDIFF" "$subcommand" > "$WORK/bare-$subcommand.txt" 2> "$WORK/bare-$subcommand.err" || fail "$subcommand without arguments failed"
@@ -493,8 +286,8 @@ if grep -qE '^[[:blank:]]{20,}[^[:blank:]]' "$WORK/help.txt" "$WORK"/help-*.txt;
   fail "help contains a wrapped description"
 fi
 
-# -- Phase 12: detect -----------------------------------------------------------
-echo "=== Phase 12: detect ==="
+# -- Phase 8: detect -----------------------------------------------------------
+echo "=== Phase 8: detect ==="
 DETECT_OPTS="-l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1"
 detect_once() { # $1 = output file
   "$GDIFF" detect $DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
@@ -538,8 +331,8 @@ fi
 
 echo "PASS: detect"
 
-# -- Phase 13: packed query equivalence ----------------------------------------
-echo "=== Phase 13: packed query equivalence ==="
+# -- Phase 9: packed query equivalence ----------------------------------------
+echo "=== Phase 9: packed query equivalence ==="
 while read -r name; do
   "$GDIFF" detect $DETECT_OPTS "genomes/${name}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
     -o "$WORK/packed_${name}.tsv" >/dev/null 2>&1 || fail "packed detect failed for ${name}"
@@ -561,58 +354,25 @@ strip_comments "$WORK/wave_t2.tsv" > "$WORK/wave_t2.data"
 cmp -s "$WORK/wave_t1.data" "$WORK/wave_t2.data" || fail "detect wave changed output with thread count"
 echo "PASS: ref x contig wave determinism"
 
-# -- Phase 14: intervals are reported as their cores by default -----------------
+# -- Phase 10: intervals are reported as their cores by default -----------------
 # Every row is the core of its merged interval, so it must lie inside the corresponding --flanking
 # row of the same sequence and lane; trimming can only shorten or collapse calls, never add rows.
-echo "=== Phase 14: core trimming ==="
-CORE_MAP_OPTS="-l 9900 --hdist-th 4 --sample-size 1000 --thresholds 0.02 0.3"
-"$GDIFF" map $CORE_MAP_OPTS --flanking "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-  > "$WORK/map_full.tsv" 2>/dev/null || fail "map --flanking failed"
-"$GDIFF" map $CORE_MAP_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-  > "$WORK/map_trim.tsv" 2>/dev/null || fail "map (core) failed"
-has_records "$WORK/map_full.tsv" || fail "map --flanking produced no records"
-has_records "$WORK/map_trim.tsv" || fail "map (core) produced no records"
-
-if ! awk -F'\t' '
-  FILENAME == ARGV[1] {
-    if ($0 ~ /^#/ || $1 == "seq") next
-    k = $1 SUBSEP $7 $8
-    a[k, ++n[k]] = $2; b[k, n[k]] = $3
-    next
-  }
-  $0 ~ /^#/ || $1 == "seq" { next }
-  {
-    k = $1 SUBSEP $7 $8; ok = 0
-    for (i = 1; i <= n[k]; ++i)
-      if ($2 >= a[k, i] && $3 <= b[k, i] && ($3 - $2 + 1) <= (b[k, i] - a[k, i] + 1)) { ok = 1; break }
-    if (!ok) bad++
-  }
-  END { exit bad ? 1 : 0 }
-' "$WORK/map_full.tsv" "$WORK/map_trim.tsv"; then
-  fail "a map core row is not inside a --flanking row of the same sequence and lane"
-fi
-nfull="$(strip_comments "$WORK/map_full.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-ntrim="$(strip_comments "$WORK/map_trim.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-[ "$ntrim" -le "$nfull" ] || fail "map core reported more rows ($ntrim > $nfull)"
-echo "PASS: map core"
-
-# The same containment rule for detect interval rows.
-"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 --flanking \
-  "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_full.tsv" 2>/dev/null \
-  || fail "detect --flanking failed"
-"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 \
-  "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_trim.tsv" 2>/dev/null \
-  || fail "detect (core) failed"
+echo "=== Phase 10: core trimming ==="
+CORE_DETECT_OPTS="-l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1"
+"$GDIFF" detect $CORE_DETECT_OPTS --flanking "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+  > "$WORK/detect_full.tsv" 2>/dev/null || fail "detect --flanking failed"
+"$GDIFF" detect $CORE_DETECT_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+  > "$WORK/detect_trim.tsv" 2>/dev/null || fail "detect (core) failed"
 has_records "$WORK/detect_trim.tsv" || fail "detect (core) produced no records"
 
 if ! awk -F'\t' '
   FILENAME == ARGV[1] {
-    if ($0 ~ /^#/ || $1 == "seq" || $6 == "NA") next
+    if ($0 ~ /^#/ || $1 == "seq") next
     k = $1 SUBSEP $6 $7
     a[k, ++n[k]] = $2; b[k, n[k]] = $3
     next
   }
-  $0 ~ /^#/ || $1 == "seq" || $6 == "NA" { next }
+  $0 ~ /^#/ || $1 == "seq" { next }
   {
     k = $1 SUBSEP $6 $7; ok = 0
     for (i = 1; i <= n[k]; ++i)
@@ -629,7 +389,7 @@ echo "PASS: detect core"
 
 # -- Summary -------------------------------------------------------------------
 echo ""
-if [ "$FAIL" -ne 0 ] || [ "$ENUM_FAIL" -ne 0 ]; then
+if [ "$FAIL" -ne 0 ]; then
   echo "=== REGRESSION FAILED ==="
   exit 1
 fi

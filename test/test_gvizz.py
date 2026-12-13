@@ -38,7 +38,6 @@ class TableTests(unittest.TestCase):
     def test_all_current_formats_are_distinguished(self):
         base = ['seq', 'start', 'end', 'reference', 'd']
         self.assertEqual(detect_kind(base), 'roll')
-        self.assertEqual(detect_kind(base + ['pi', 'side']), 'map')
         self.assertEqual(detect_kind(base + ['threshold', 'side', 'p_tail']), 'detect')
         self.assertEqual(detect_kind(['seq', 'start', 'end', 'reference', 'd_fw', 'd_rc']), 'roll')
         self.assertEqual(detect_kind(['genome_a', 'genome_b', 'd']), 'dist')
@@ -76,13 +75,13 @@ class TableTests(unittest.TestCase):
         self.assertEqual(tracks[('ref', 'forward')], [(1, 10, 0.1)])
         self.assertEqual(tracks[('ref', 'reverse complement')], [(1, 10, 0.3)])
 
-    def test_map_tracks_keep_exact_intervals_and_gray_missing(self):
+    def test_detect_tracks_keep_exact_intervals_and_gray_missing(self):
         from gvizz.render import figure, plt, GRAY
         from matplotlib.colors import to_rgba
-        table = self.table('seq\tstart\tend\tL\treference\td\tside\n'
-                           'chr1\t1\t1000\t1000\tref\t0.2\tlow\n'
-                           'chr1\t201\t800\t1000\tref\t0.1\tlow\n'
-                           'chr1\t401\t600\t1000\tref\tNA\tlow\n')
+        table = self.table('seq\tstart\tend\tL\treference\tthreshold\tside\td\td_seq\tp_tail\n'
+                           'chr1\t1\t1000\t1000\tref\t0.01\tlow\t0.2\t0.3\t0.02\n'
+                           'chr1\t201\t800\t1000\tref\t0.01\tlow\t0.1\t0.3\t0.02\n'
+                           'chr1\t401\t600\t1000\tref\t0.01\tlow\tNA\t0.3\t0.02\n')
         report = summarize(table, Selection())
         self.assertEqual(report.data['sequences'][0]['tracks'][('ref', 'low')],
                          [(1, 1000, 0.2), (201, 800, 0.1), (401, 600, math.nan)])
@@ -116,10 +115,10 @@ class TableTests(unittest.TestCase):
         ordered = draw_order([(1, 10, 0.5), (2, 8, 0.1), (3, 9, math.nan), (4, 7, 0.3)])
         self.assertEqual([seg[0] for seg in ordered], [1, 4, 2, 3])
 
-    def test_map_strands_are_not_mixed(self):
-        table = self.table('seq\tstart\tend\tL\treference\td\tside\tstrand\n'
-                           'chr1\t1\t10\t1000\tref\t0.1\tlow\t+\n'
-                           'chr1\t1\t10\t1000\tref\t0.3\tlow\t-\n')
+    def test_detect_strands_are_not_mixed(self):
+        table = self.table('seq\tstart\tend\tL\tstrand\tC\treference\tthreshold\tside\td\td_seq\tp_tail\n'
+                           'chr1\t1\t10\t1000\t+\t1\tref\t0.01\tlow\t0.1\t0.3\t0.02\n'
+                           'chr1\t1\t10\t1000\t-\t2\tref\t0.01\tlow\t0.3\t0.3\t0.02\n')
         report = summarize(table, Selection())
         tracks = report.data['sequences'][0]['tracks']
         self.assertEqual(len(tracks), 2)
@@ -238,10 +237,10 @@ class ModeTests(unittest.TestCase):
     ROLL = ('seq\tstart\tend\tL\treference\td\n'
             'chr1\t1\t10\t1000\tref\t0.2\n'
             'chr1\t11\t20\t1000\tref\t0.4\n')
-    MAP = ('seq\tstart\tend\tL\treference\td\tside\tpi\tq_interval\n'
-           'chr1\t3\t8\t1000\tref\t0.1\tlow\t0.01\t0.02\n'
-           'chr1\t12\t18\t1000\tref\tNA\thigh\t0.001\tNA\n'
-           'chr1\t30\t40\t1000\tref\t0.3\tlow\t0.01\t0.4\n')
+    DETECT = ('seq\tstart\tend\tL\treference\tthreshold\tside\td\td_seq\tp_tail\n'
+              'chr1\t3\t8\t1000\tref\t0.01\tlow\t0.1\t0.3\t0.02\n'
+              'chr1\t12\t18\t1000\tref\t0.01\thigh\tNA\t0.3\t0.001\n'
+              'chr1\t30\t40\t1000\tref\t0.01\tlow\t0.3\t0.3\t0.4\n')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -258,22 +257,22 @@ class ModeTests(unittest.TestCase):
     def test_overlay_tracks_join_the_matching_reference(self):
         from gvizz.render import figure, plt
         roll = Table(self.write('roll.tsv', self.ROLL))
-        suffixed = self.MAP.replace('\tref\t', '\tref_contigs.fasta.gz\t')
+        suffixed = self.DETECT.replace('\tref\t', '\tref_contigs.fasta.gz\t')
         report = summarize(roll, Selection(), overlay=Table(self.write('m.tsv', suffixed)))
-        self.assertEqual(report.data['overlay_kind'], 'map')
+        self.assertEqual(report.data['overlay_kind'], 'detect')
         self.assertEqual({key[0] for key in report.data['sequences'][0]['overlay']}, {'ref'})
         fig = figure(report)
         try:
             tracks = [ax for ax in fig.axes if ax.get_ylabel() in LABELS]
-            self.assertEqual(len(tracks), 2)  # roll track + map overlay track
+            self.assertEqual(len(tracks), 2)  # roll track + detect overlay track
             self.assertEqual({ax.get_ylabel() for ax in tracks}, {'$\\hat{D}$', 'lower tail'})
         finally:
             plt.close(fig)
         with self.assertRaisesRegex(ValueError, 'different kind'):
             summarize(roll, Selection(), overlay=Table(self.write('r2.tsv', self.ROLL)))
 
-    def test_map_filters_are_gone_and_rows_pass_through(self):
-        table = Table(self.write('m.tsv', self.MAP))
+    def test_detect_rows_pass_through_without_filters(self):
+        table = Table(self.write('m.tsv', self.DETECT))
         self.assertEqual(summarize(table, Selection()).rows, 3)  # no row filters remain
 
     def test_annotations_tsv_gff3_and_sequence_filter(self):
@@ -348,10 +347,10 @@ class ModeTests(unittest.TestCase):
     def test_cli_overlay_annotations_and_dist_seq_guard(self):
         from gvizz.cli import main
         roll = self.write('roll.tsv', self.ROLL)
-        mapped = self.write('map.tsv', self.MAP)
+        detected = self.write('detect.tsv', self.DETECT)
         genes = self.write('genes.tsv', 'seq\tstart\tend\tstrand\tgene\nchr1\t3\t8\t-\tub\n')
         out = self.root / 'overlay.html'
-        self.assertEqual(main([str(roll), str(mapped), '--annotations', str(genes),
+        self.assertEqual(main([str(roll), str(detected), '--annotations', str(genes),
                                '-o', str(out)]), 0)
         html = out.read_text()
         self.assertIn('gvizz-data', html)

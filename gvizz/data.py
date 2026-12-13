@@ -31,11 +31,9 @@ def detect_kind(columns):
     if {"seq", "start", "end", "reference"} <= cols:
         if "p_tail" in cols:
             return "detect"
-        if "d" in cols and cols & {"side", "pi", "threshold"}:
-            return "map"
         if "d" in cols or {"d_fw", "d_rc"} <= cols:
             return "roll"
-    raise ValueError("Unrecognized header; expected map, detect, roll, dist, or dist --output-samples columns")
+    raise ValueError("Unrecognized header; expected detect, roll, dist, or dist --output-samples columns")
 
 
 def number(value):
@@ -127,8 +125,8 @@ def series(row, kind):
         if row["direction"] == "ba":
             a, b = b, a
         return [((a, b), row["d"])]
-    key = (row["reference"], row.get("side", "intervals") if kind in {"map", "detect"} else "")
-    if kind in {"map", "detect"}:
+    key = (row["reference"], row.get("side", "intervals") if kind == "detect" else "")
+    if kind == "detect":
         if "strand" in row:
             key += (f"strand={row['strand']}",)
         elif "is_rc" in row:

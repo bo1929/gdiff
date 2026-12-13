@@ -560,7 +560,7 @@ TEST_SUITE("Buckets")
 
 } // TEST_SUITE
 
-TEST_CASE("-l 0 stores a buckets-only sketch that map accepts" * doctest::skip(!gdiff_available()))
+TEST_CASE("-l 0 stores a buckets-only sketch that detect accepts" * doctest::skip(!gdiff_available()))
 {
   const auto fa = test_util::write_fasta("bonly_ref", 200000, 5);
   const auto skc = run_sketch("bonly_ref", "-i " + fa.string() + " -l 0");
@@ -575,10 +575,10 @@ TEST_CASE("-l 0 stores a buckets-only sketch that map accepts" * doctest::skip(!
   CHECK_FALSE(sk.has_windows());
   CHECK(sk.get_windows().wins_v.empty());
 
-  // map reads only the bucket index, so the buckets-only container is enough.
+  // detect reads only the bucket index, so the buckets-only container is enough.
   const auto qfa = test_util::write_fasta("bonly_query", 50000, 6);
   const std::string cmd =
-    GDIFF_BIN + " map -l 300 --sample-size 200 " + qfa.string() + " " + skc.string() + " >/dev/null 2>&1";
+    GDIFF_BIN + " detect -l 300 --sample-size 200 " + qfa.string() + " " + skc.string() + " >/dev/null 2>&1";
   CHECK(std::system(cmd.c_str()) == 0);
 
   // dist needs sampled windows and must reject it.

@@ -1,7 +1,7 @@
 #include "doctest/doctest.h"
 #include "utils.hpp"
+#include "distance.hpp"
 #include "windows.hpp"
-#include "map.hpp"
 #include "types.hpp"
 #include <sstream>
 
@@ -25,19 +25,6 @@ TEST_CASE("query-wide MLE selects the reference strand for background sampling")
   CHECK_FALSE(winner_rc(0.2, nan)); // only fw finite -> fw
   CHECK(winner_rc(nan, 0.2));       // only rc finite -> rc
   CHECK_FALSE(winner_rc(nan, nan)); // both NaN -> fw
-}
-
-TEST_CASE("map_sequences is_rc matches strand_diff encoding") {
-  const auto nan = std::numeric_limits<double>::quiet_NaN();
-  const auto pinf = std::numeric_limits<double>::infinity();
-  const auto ninf = -std::numeric_limits<double>::infinity();
-  const auto is_rc = [](double d_diff) { return (!std::isnan(d_diff)) && d_diff > 0.0; };
-  CHECK_FALSE(is_rc(nan));
-  CHECK_FALSE(is_rc(ninf));
-  CHECK(is_rc(pinf));
-  CHECK_FALSE(is_rc(-0.1));
-  CHECK_FALSE(is_rc(0.0));
-  CHECK(is_rc(0.1));
 }
 
 TEST_CASE("strand_diff encodes four strand MLE cases") {

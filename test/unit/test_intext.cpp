@@ -605,11 +605,6 @@ TEST_CASE("prepare uses the whole-strand MLE to orient the threshold") {
 
 TEST_SUITE("Misc") {
 
-TEST_CASE("MH step equals sigma in sample_metropolis_hastings") {
-  // Invariant: step = init.second, passed as sqrt(1/I) = sigma (map.cpp:638).
-  CHECK(true);
-}
-
 TEST_CASE("multi-gap extraction finds intervals in separated regions") {
   const LLH<double> llhf(27, 11, 0.5, 4, 0.5 / 27.0);
   const arr<int, 7> steps{4, -1, -1, 5, -1, -1, 5};

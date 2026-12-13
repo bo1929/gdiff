@@ -1,7 +1,7 @@
 #include "doctest/doctest.h"
 #include "bgamma.hpp"
 #include "dist.hpp"
-#include "map.hpp"
+#include "windows.hpp"
 #include <algorithm>
 #include <boost/math/distributions/gamma.hpp>
 #include <cmath>
@@ -230,86 +230,6 @@ TEST_CASE("the hurdle anchors at the physical floor when the sample minimum is a
   CHECK(cfg.d_floor == doctest::Approx(floor_d));
   CHECK(cfg.p0 == doctest::Approx(0.0));
   CHECK(cfg.shape > 0.0);
-
-  const auto result = level_thresholds(sample, {0.1}, 10, floor_d);
-  REQUIRE(result.skip.empty());
-  REQUIRE(!result.thresholds_v.empty());
-  CHECK(result.thresholds_v.front().distance > floor_d);
-}
-
-TEST_CASE("map skips gamma thresholds outside the distance model domain")
-{
-  vec<double> pool;
-  for (size_t i = 0; i < 1000; ++i)
-    pool.push_back(0.01 + 0.0008 * static_cast<double>(i));
-
-  const vec<double> levels{0.01, 0.001, 0.0001};
-  const auto result = level_thresholds(pool, levels, 10, 1e-9);
-  REQUIRE(result.skip.empty());
-  const boost::math::gamma_distribution<double> model(result.gamma_cfg.shape, result.gamma_cfg.scale);
-  REQUIRE(boost::math::quantile(model, 1.0 - levels.back()) > UB);
-  REQUIRE(!result.thresholds_v.empty());
-  for (const auto& threshold : result.thresholds_v) {
-    CHECK(is_valid_distance(threshold.distance));
-    // Only the lower tails lie inside the model domain for this pool.
-    CHECK(threshold.distance == doctest::Approx(boost::math::quantile(model, threshold.pi)));
-  }
-}
-
-TEST_CASE("a level inside the floor mass loses only its lower threshold, and the report says so")
-{
-  // A fifth of the pool sits at the floor, so p0 = 0.2: pi = 0.1 asks for a lower quantile inside the
-  // spike, pi = 0.3 does not.
-  const double floor_d = 2e-7;
-  const boost::math::gamma_distribution<double> gamma(2.0, 0.05);
-  const size_t n = 500;
-  vec<double> pool(n / 5, floor_d);
-  for (size_t i = 0; i < n - (n / 5); ++i)
-    pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / static_cast<double>(n - (n / 5))));
-
-  const auto result = level_thresholds(pool, {0.1, 0.3}, 10, floor_d);
-  REQUIRE(result.skip.empty());
-  REQUIRE(result.drops_v.size() == 1);
-  CHECK(result.drops_v[0].low);
-  CHECK(result.drops_v[0].pi == doctest::Approx(0.1));
-  CHECK(result.drops_v[0].reason.find("floor mass") != std::string::npos);
-  // Both upper thresholds and the 0.3 lower one are placed.
-  const auto& thresholds = result.thresholds_v;
-  REQUIRE(thresholds.size() == 3);
-  CHECK(thresholds.front().pi == doctest::Approx(0.3));
-  CHECK(thresholds[0].distance < thresholds[1].distance);
-  CHECK(thresholds[1].distance < thresholds[2].distance);
-}
-
-TEST_CASE("a level is the tail probability on each side, undivided")
-{
-  const boost::math::gamma_distribution<double> gamma(3.0, 0.02);
-  vec<double> pool;
-  for (size_t i = 0; i < 1000; ++i)
-    pool.push_back(boost::math::quantile(gamma, (static_cast<double>(i) + 0.5) / 1000.0));
-  const auto result = level_thresholds(pool, {0.05}, 10, 1e-9);
-  REQUIRE(result.skip.empty());
-  const auto& thresholds = result.thresholds_v;
-  REQUIRE(thresholds.size() == 2);
-  const boost::math::gamma_distribution<double> model(result.gamma_cfg.shape, result.gamma_cfg.scale);
-  CHECK(thresholds[0].distance == doctest::Approx(boost::math::quantile(model, 0.05)));
-  CHECK(thresholds[1].distance == doctest::Approx(boost::math::quantile(model, 0.95)));
-  CHECK(thresholds[0].pi == doctest::Approx(0.05));
-  CHECK(thresholds[1].pi == doctest::Approx(0.05));
-}
-
-TEST_CASE("a rejected fit says why it was rejected")
-{
-  const auto too_few = level_thresholds(vec<double>(5, 0.1), {0.1}, 10);
-  CHECK(too_few.thresholds_v.empty());
-  CHECK(too_few.skip.find("at least 10") != std::string::npos);
-
-  vec<double> spike(100, 1e-9);
-  for (int i = 0; i < 5; ++i)
-    spike.push_back(0.01 + 0.01 * static_cast<double>(i));
-  const auto too_few_above_floor = level_thresholds(spike, {0.1}, 20, 1e-9);
-  CHECK(too_few_above_floor.thresholds_v.empty());
-  CHECK(too_few_above_floor.skip.find("5 interior windows") != std::string::npos);
 }
 
 } // TEST_SUITE

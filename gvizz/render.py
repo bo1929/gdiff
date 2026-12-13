@@ -22,9 +22,8 @@ import numpy as np
 from .data import display_names
 
 GRAY = "#9aa4ae"
-TITLES = {"map": "Outlier intervals", "detect": "Detected intervals",
-          "roll": "Local distance profile", "dist": "Genome-wide distances",
-          "samples": "Window distance samples"}
+TITLES = {"detect": "Detected intervals", "roll": "Local distance profile",
+          "dist": "Genome-wide distances", "samples": "Window distance samples"}
 
 
 def label(key, names):
@@ -289,7 +288,7 @@ def figure(report, index=0):
                          "xtick.color": "#637382", "ytick.color": "#637382",
                          "axes.spines.top": False, "axes.spines.right": False,
                          "svg.fonttype": "none"})
-    if report.kind in {"map", "detect", "roll"}:
+    if report.kind in {"detect", "roll"}:
         return positional_figure(report, index)
     return samples_figure(report) if report.kind == "samples" else distance_figure(report)
 
@@ -517,7 +516,7 @@ img {{display:block;width:100%;height:auto}}
 <header><div class="kind">GVIZZ / {escape(report.kind.upper())}</div>
 <h1>{heading}</h1><p class="meta">{escape(table.path.name)} · {escape(report.title)}</p></header>
 '''
-    if report.kind in {"map", "detect", "roll"}:
+    if report.kind in {"detect", "roll"}:
         import json
         payload = json.dumps(viewer_payload(report), separators=(",", ":")).replace("</", "<\\/")
         output.write_text(head + f'''<div class="toolbar"><button id="prev">◀</button><span id="seqname"></span>

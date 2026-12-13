@@ -1,4 +1,4 @@
-// Tests for the hidden `trace` subcommand and its gnuplot wrapper. They drive ./gdiff, like the map
+// Tests for the hidden `trace` subcommand and its gnuplot wrapper. They drive ./gdiff, like the other
 // CLI tests, on a synthetic pair: a random reference and a query that copies parts of it with
 // substitutions, so the distances are finite and differ along the sequence.
 

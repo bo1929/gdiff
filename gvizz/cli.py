@@ -33,11 +33,11 @@ def main(argv=None):
         from .render import write_report
         table = Table(args.input[0])
         overlay = Table(args.input[1]) if len(args.input) == 2 else None
-        if table.kind in {"map", "detect", "roll"} and not args.seq and output.suffix.lower() != ".html":
+        if table.kind in {"detect", "roll"} and not args.seq and output.suffix.lower() != ".html":
             parser.error("PNG/SVG output needs --seq; the HTML report traverses every "
                          "sequence with arrow links")
-        if overlay is not None and {table.kind, overlay.kind} - {"map", "detect", "roll"}:
-            raise ValueError("overlay inputs must be map, detect, or roll outputs")
+        if overlay is not None and {table.kind, overlay.kind} - {"detect", "roll"}:
+            raise ValueError("overlay inputs must be detect or roll outputs")
         if table.kind == "dist" and args.seq:
             raise ValueError("--seq applies to positional or sampled-window output")
         selection = Selection(args.seq)
