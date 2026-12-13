@@ -1,0 +1,108 @@
+gdiff defaults — v0.10.0-rc
+Source: gdiff --help and each subcommand --help (binary v0.10.0-rc)
+
+Global options (before the subcommand)
+======================================
+| Option | Default | Notes |
+|---|---|---|
+| -t, --num-threads UINT | 1 | Worker threads per subcommand |
+| --seed UINT | 0 | Random seed for LSH and randomized steps |
+| --verbose | off | Show details and report progress |
+| --help | — | Print help and exit |
+| --version | — | Print version and exit |
+
+Subcommands: sketch, dist, roll, detect, info, merge.
+
+sketch
+======
+Create sketches from FASTA/FASTQ files.
+
+| Option | Default | Notes |
+|---|---|---|
+| inputs (positional) | — | Input FASTX files or URLs, gzip compatible |
+| -i, --input-path | — | Input FASTX files or URLs (repeatable) |
+| --input-list | — | File of <name><TAB><path> or <path> per line |
+| -k, --mer-len | 23 | k-mer length, 19–31 |
+| -w, --win-len | k | Minimizer window length, w >= k |
+| -h, --num-positions | max(floor(k/2)-2, k-16) | LSH positions; 9 at k=23 |
+| --frac | 0.33 | Keep k-mers with LSH(x) < frac * 2^(2h) |
+| --canonical / --no-canonical | canonical | Canonical k-mers by default |
+| --ignore-spurious | off | Do not estimate spurious-hit correction |
+| -l | 333 | Sampled-window length in k-mers; 0 = buckets only |
+| --sample-size | 500 | Max sampled windows per input, 1–65535 |
+| --keep-seq / --no-keep-seq | no-keep-seq | Compact format by default |
+| -o, --output | required | Output container |
+
+dist
+====
+Pairwise distances across (AxB) or within (AxA) sets.
+
+| Option | Default | Notes |
+|---|---|---|
+| sketch-paths (positional) | — | Sketches for A and B, in order |
+| --list-a | — | File listing sketches for set A |
+| --list-b | — | File listing sketches for set B |
+| --hdist-th | 3 if <20 Mbp, 2 if >20 Mb | Max Hamming distance for k-mer search |
+| --lr-th | 6.635 | Likelihood-ratio cut for reconciliation filter |
+| --min-portion | 0.66 | Filter only if at least this portion exceeds --lr-th |
+| --output-samples | off | Per-window sample lines instead of per-pair summaries |
+| -o, --output | stdout | Output path; - for stdout |
+
+roll
+====
+Roll a window over queries and estimate per-window distances.
+
+| Option | Default | Notes |
+|---|---|---|
+| query-path (positional) | required | Query FASTA/FASTQ, gzip compatible |
+| sketch-path (positional) | required | Reference sketch container |
+| -l | required | Rolling window length in k-mers |
+| -s, --step | same as -l | Step between window starts |
+| --hdist-th | 3 | Max Hamming distance, 0–7 |
+| -o, --output | stdout | Output path; - for stdout |
+
+detect
+======
+Detect regions that deviate from the background distance.
+
+| Option | Default | Notes |
+|---|---|---|
+| query-path (positional) | required | Query FASTA/FASTQ or URL, gzip compatible |
+| sketch-path (positional) | required | Reference sketch |
+| -l | required | Window and minimum interval length in k-mers; rounded to whole bins |
+| -b, --bin-shift | 3 | Bin width 2^b k-mers; approximates coordinates |
+| --hdist-th | 3 | Max Hamming distance for k-mer match |
+| --probes | 6 | Automatic thresholds per side, 2–16 |
+| --thresholds | none | Explicit thresholds; 0 = exact matches, overrides --probes |
+| --tail-prob | 0.05 | Tail probability cutoff; 1 disables |
+| --sample-size | 1000 | Sample size used for the tail fit |
+| --chisq | 33.00051 | Chi-square threshold for merging overlapping intervals |
+| --flanking | off | Report the merged interval instead of its core |
+| -o, --output | stdout | Output path; - for stdout |
+
+info
+====
+Show metadata for all sketches in a container.
+
+| Option | Default | Notes |
+|---|---|---|
+| container (positional) | required | Container to inspect |
+| -i, --sketch-path | required | Container to inspect |
+| -o, --output | stdout | Output path; - for stdout |
+
+merge
+=====
+Merge containers into a joint one.
+
+| Option | Default | Notes |
+|---|---|---|
+| containers (positional) | required | Input containers; a single input is copied |
+| -i, --sketch-paths | required | Input containers (repeatable) |
+| -o, --output | required | Output container path |
+
+Notes
+=====
+- Defaults above are from gdiff v0.10.0-rc.
+- detect uses up to 1000 distances for the tail fit.
+- detect default --tail-prob is 0.05; for "emit all candidates and filter later" use 1.
+- sketch's -w default is k; with default k=23, -h default is 9.
