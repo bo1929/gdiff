@@ -653,6 +653,8 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
       vec<interval_t> core_v;
       for (const interval_t& bins : merged_v) {
         const interval_t core_bins = opts.core ? lane->core(bins, 0) : bins;
+        // A core shorter than -l is not reportable.
+        if (opts.core && (core_bins.b - core_bins.a) < tau_eff) continue;
         if (opts.core && std::find(core_v.begin(), core_v.end(), core_bins) != core_v.end()) continue;
         bins_v.push_back(bins);
         core_v.push_back(core_bins);

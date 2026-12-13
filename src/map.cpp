@@ -311,8 +311,11 @@ void IntMap::select_intervals(ext_t& ext, uint64_t min_bins)
     ext.extract_intervals(min_bins, {0, ext.get_nbins()}, lane);
     ext.merge_intervals(opts.chisq, lane);
     const size_t first = candidates_v.size();
-    for (const auto& bins : ext.get_intervals_v())
-      candidates_v.push_back({bins, opts.core ? ext.core(bins, lane) : bins, lane});
+    for (const auto& bins : ext.get_intervals_v()) {
+      const interval_t core = opts.core ? ext.core(bins, lane) : bins;
+      if (opts.core && (core.b - core.a) < min_bins) continue;
+      candidates_v.push_back({bins, core, lane});
+    }
     if (opts.core) dedup_candidates(first);
   }
 }
@@ -332,6 +335,7 @@ void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
     uint64_t start = 0;
     for (size_t i = first; i < candidates_v.size(); ++i) {
       const auto& claimed = candidates_v[i].core;
+      if (opts.core && (claimed.b - claimed.a) < min_bins) continue;
       if (claimed.a >= start + min_bins) ext.extract_intervals(min_bins, {start, claimed.a}, lane);
       start = std::max(start, claimed.b);
     }
@@ -339,8 +343,11 @@ void IntMap::claim_intervals(ext_t& ext, uint64_t min_bins, bool high)
     ext.merge_intervals(opts.chisq, lane);
 
     const size_t previous_end = candidates_v.size();
-    for (const auto& bins : ext.get_intervals_v())
-      candidates_v.push_back({bins, opts.core ? ext.core(bins, lane) : bins, lane});
+    for (const auto& bins : ext.get_intervals_v()) {
+      const interval_t core = opts.core ? ext.core(bins, lane) : bins;
+      if (opts.core && (core.b - core.a) < min_bins) continue;
+      candidates_v.push_back({bins, core, lane});
+    }
     if (candidates_v.size() == previous_end) continue;
 
     // Merge this lane's claims into the sorted range for this side.
