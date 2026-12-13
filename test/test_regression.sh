@@ -210,6 +210,17 @@ rejects "a missing reference container" --thresholds 0.1 -l 9900 "$refused_query
 # A p-value needs a usable pool: at least 100 background windows.
 rejects "--sample-size 50, below the minimum pool" --thresholds 0.1 -l 9900 --sample-size 50 "$refused_query" "$refused_ref"
 rejects "--levels with --sample-size 0" --levels 0.1 0.05 -l 9900 --sample-size 0 "$refused_query" "$refused_ref"
+# detect budgets automatic thresholds: --probes is bounded to [2, 16].
+if "$GDIFF" detect --probes 1 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
+  fail "detect accepted --probes 1"
+fi
+if "$GDIFF" detect --probes 17 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
+  fail "detect accepted --probes 17"
+fi
+# detect always enumerates every threshold; only map still has --independent-levels.
+if "$GDIFF" detect --independent-levels -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
+  fail "detect still accepts --independent-levels"
+fi
 echo "PASS: refused inputs"
 
 # -- Phase 4: map option equivalence ------------------------------------------
@@ -590,13 +601,6 @@ if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
   fail "a detect record carried an unexpected threshold, side, coordinate, or tail"
 fi
 
-# Independent levels enumerate every cutoff and can only add calls, never remove them.
-"$GDIFF" detect $DETECT_OPTS --independent-levels "genomes/${first_query}.fna.gz" \
-  "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_ind.tsv" 2>/dev/null || fail "detect --independent-levels failed"
-has_records "$WORK/detect_ind.tsv" || fail "detect --independent-levels produced no records"
-ngap="$(strip_comments "$WORK/detect.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-nind="$(strip_comments "$WORK/detect_ind.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-[ "$nind" -ge "$ngap" ] || fail "detect --independent-levels reported fewer rows ($nind < $ngap)"
 echo "PASS: detect"
 
 # -- Phase 13: packed query equivalence ----------------------------------------

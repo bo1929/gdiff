@@ -44,37 +44,6 @@ namespace {
     }
   };
 
-  uint64_t starts_in(interval_t bins, uint64_t bin_shift, uint64_t enmers)
-  {
-    const uint64_t left = bins.a << bin_shift;
-    const uint64_t right = std::min(bins.b << bin_shift, enmers);
-    return right > left ? right - left : 0;
-  }
-
-  uint64_t callable_starts(const IntExt<double>& ext, uint64_t enmers, uint64_t bin_shift)
-  {
-    uint64_t n = 0;
-    for (const interval_t& segment : ext.segments())
-      n += starts_in(segment, bin_shift, enmers);
-    return n;
-  }
-
-  vec<interval_t> free_ranges(const vec<interval_t>& selected_v, interval_t range, uint64_t min_bins)
-  {
-    vec<interval_t> free_v;
-    uint64_t cursor = range.a;
-    for (const interval_t& selected : selected_v) {
-      if (selected.b <= cursor) continue;
-      if (selected.a >= range.b) break;
-      const uint64_t end = std::min(selected.a, range.b);
-      if (end > cursor && end - cursor >= min_bins) free_v.push_back({cursor, end});
-      cursor = std::max(cursor, selected.b);
-      if (cursor >= range.b) break;
-    }
-    if (cursor < range.b && range.b - cursor >= min_bins) free_v.push_back({cursor, range.b});
-    return free_v;
-  }
-
   struct window_values_t
   {
     vec<double> d_v;
@@ -140,17 +109,12 @@ namespace {
     return bins_v;
   }
 
-  vec<interval_t> intervals_at(IntExt<double>& ext,
-                               const probe_t& thr,
-                               double d_seq,
-                               const vec<interval_t>& ranges_v,
-                               uint64_t tau_eff,
-                               double chisq)
+  vec<interval_t>
+  intervals_at(IntExt<double>& ext, const probe_t& thr, double d_seq, interval_t range, uint64_t tau_eff, double chisq)
   {
     const double bind_d_seq = thr.exact ? std::max(d_seq, thr.distance + exact_match_epsilon) : d_seq;
     ext.bind(thr.distance, bind_d_seq);
-    for (const interval_t& range : ranges_v)
-      ext.extract_intervals(tau_eff, range);
+    ext.extract_intervals(tau_eff, range);
     ext.merge_intervals(chisq);
     return ext.get_intervals_v();
   }
@@ -611,17 +575,12 @@ vec<detection_t>
 detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& opts, const vec<probe_t>& thresholds_v)
 {
   vec<detection_t> detections_v;
-  const uint64_t callable = callable_starts(scan.fw, scan.enmers, opts.bin_shift);
   const uint64_t tau_eff = ceil_bins(opts.tau, opts.bin_shift);
 
   IntExt<double>* ext[2] = {&scan.fw, scan.rc ? &*scan.rc : nullptr};
   const double d_seq[2] = {scan.d_fw, scan.d_rc};
-  vec<interval_t> selected_low[2];
-  vec<interval_t> selected_high[2];
-  uint64_t selected_starts[2] = {0, 0};
 
   for (const side s : {side::low, side::high}) {
-    const size_t side_ix = static_cast<size_t>(s);
     vec<const probe_t*> probes_v;
     for (const probe_t& thr : thresholds_v)
       if (thr.side == s) probes_v.push_back(&thr);
@@ -636,17 +595,7 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
       IntExt<double>* lane = ext[si];
       if (!lane || !is_valid_distance(d_seq[si])) continue;
 
-      vec<interval_t>& selected_v = s == side::low ? selected_low[si] : selected_high[si];
-      vec<interval_t> free_v;
-      const vec<interval_t> whole_v{{0, lane->get_nbins()}};
-      const vec<interval_t>* ranges_v = &whole_v;
-      if (!opts.independent_levels) {
-        free_v = free_ranges(selected_v, whole_v[0], tau_eff);
-        if (free_v.empty()) continue;
-        ranges_v = &free_v;
-      }
-
-      const vec<interval_t> merged_v = intervals_at(*lane, *thr, d_seq[si], *ranges_v, tau_eff, opts.chisq);
+      const vec<interval_t> merged_v = intervals_at(*lane, *thr, d_seq[si], {0, lane->get_nbins()}, tau_eff, opts.chisq);
       if (merged_v.empty()) continue;
 
       vec<interval_t> bins_v;
@@ -659,11 +608,6 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
         bins_v.push_back(bins);
         core_v.push_back(core_bins);
       }
-
-      uint64_t batch_starts = 0;
-      for (const interval_t& core_bins : core_v)
-        batch_starts += starts_in(core_bins, opts.bin_shift, scan.enmers);
-      selected_starts[side_ix] += batch_starts;
 
       for (size_t bi = 0; bi < core_v.size(); ++bi) {
         const interval_t core_bins = core_v[bi];
@@ -678,12 +622,7 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
         di.d = d;
         di.d_seq = d_seq[si];
         detections_v.push_back(di);
-        if (!opts.independent_levels) selected_v.push_back(core_bins);
       }
-      if (!opts.independent_levels)
-        std::sort(selected_v.begin(), selected_v.end(), [](interval_t a, interval_t b) { return a.a < b.a; });
-      // Fixed safety stop; not a selection budget. Counts can overlap across strands here.
-      if (static_cast<double>(selected_starts[side_ix]) > 0.5 * static_cast<double>(callable)) break;
     }
   }
   return detections_v;
@@ -834,8 +773,13 @@ bool DetectSC::validate_configuration()
   is_valid &= check_input_type(query_path, input_type::sequence, "Query");
   is_valid &= check_input_type(sketch_path, input_type::container, "Reference");
   require(params.hdist_th <= hdist_bound, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th);
-  require(
-    params.nprobes >= 1 && params.nprobes <= max_probes, "--probes must be in [1, ", max_probes, "]; got ", params.nprobes);
+  require(params.nprobes >= min_probes && params.nprobes <= max_probes,
+          "--probes must be in [",
+          min_probes,
+          ", ",
+          max_probes,
+          "]; got ",
+          params.nprobes);
   if (!params.thresholds_v.empty()) {
     require(std::all_of(params.thresholds_v.begin(),
                         params.thresholds_v.end(),
@@ -876,15 +820,12 @@ DetectSC::DetectSC(CLI::App& sc)
                 params.bin_shift,
                 "Bin width as pow(2, b); higher is faster and uses less memory but approximates coordinates [3]");
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
-  sc.add_option("--probes", params.nprobes, "Automatic thresholds per side; lower is faster [4]")
-    ->check(CLI::Range(1, static_cast<int>(max_probes)));
+  sc.add_option("--probes", params.nprobes, "Automatic thresholds per side; lower is more stringent [6]")
+    ->check(CLI::Range(static_cast<int>(min_probes), static_cast<int>(max_probes)));
   sc.add_option("--thresholds", params.thresholds_v, "Explicit distance thresholds; 0 = exact matches, skips automatic grid")
     ->expected(1, 64)
     ->check(CLI::Number);
   sc.add_option("--tail-prob", params.tail_prob, "Tail probability cutoff; 1 disables [0.05]");
-  sc.add_flag("--independent-levels",
-              params.independent_levels,
-              "Enumerate every threshold independently instead of filling gaps [off]");
   sc.add_option("--sample-size", params.sample_size, "Maximum distances used for the tail fit [1000]")
     ->check(CLI::NonNegativeNumber);
   sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")

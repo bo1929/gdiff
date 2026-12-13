@@ -12,6 +12,7 @@
 #include <iostream>
 #include <optional>
 
+inline constexpr uint32_t min_probes = 2;
 inline constexpr uint32_t max_probes = 16;
 
 struct detect_opts
@@ -21,9 +22,8 @@ struct detect_opts
   uint64_t bin_shift = 3;
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
-  uint32_t nprobes = 4;
+  uint32_t nprobes = 6;
   double tail_prob = 0.05;
-  bool independent_levels = false;
   bool core = false; // Replace each merged interval with its core (largest derivative drop).
   vec<double> thresholds_v;
 };

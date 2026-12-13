@@ -212,7 +212,7 @@ TEST_SUITE("detect thresholds")
 TEST_SUITE("detect intervals")
 {
 
-  TEST_CASE("default selection fills free ranges; independent levels enumerate each threshold")
+  TEST_CASE("every probe enumerates the whole sequence")
   {
     const LLH<double> llh(27, 11, 0.5, 3, 0.1);
     const double d_floor = min_estimable_distance(llh, 4);
@@ -222,17 +222,24 @@ TEST_SUITE("detect intervals")
     opts.bin_shift = 0;
     opts.nprobes = 4;
 
-    const auto run = [&](bool independent) {
-      query_scan_t scan = make_scan(llh, 60, true, 5);
-      opts.independent_levels = independent;
-      const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, scan.d_fw, nanx());
-      return detect_intervals(scan, llh, opts, thresholds_v);
-    };
+    query_scan_t scan = make_scan(llh, 60, true, 5);
+    const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, scan.d_fw, nanx());
+    const vec<detection_t> all_v = detect_intervals(scan, llh, opts, thresholds_v);
+    REQUIRE_FALSE(all_v.empty());
 
-    const vec<detection_t> gap_v = run(false);
-    const vec<detection_t> independent_v = run(true);
-    REQUIRE_FALSE(gap_v.empty());
-    CHECK(independent_v.size() > gap_v.size());
+    // No probe hides calls made by an earlier one, so a single-probe run is reproduced inside
+    // the combined run.
+    const auto contains = [&](const detection_t& needle) {
+      for (const detection_t& d : all_v)
+        if (d.bins == needle.bins && d.side == needle.side && d.rc == needle.rc && d.distance == needle.distance)
+          return true;
+      return false;
+    };
+    for (const probe_t& thr : thresholds_v) {
+      const vec<detection_t> one_v = detect_intervals(scan, llh, opts, {thr});
+      for (const detection_t& d : one_v)
+        CHECK(contains(d));
+    }
   }
 
 } // TEST_SUITE

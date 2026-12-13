@@ -56,13 +56,13 @@ def main():
     parser.add_argument("center", type=float, help="whole-query distance d_seq")
     parser.add_argument("lower", type=float, help="low-side boundary (d_floor)")
     parser.add_argument("upper", type=float, help="high-side boundary (d_ceiling)")
-    parser.add_argument("--probes", type=int, default=4, help="probes per side (1-16) [4]")
+    parser.add_argument("--probes", type=int, default=6, help="probes per side (2-16) [6]")
     parser.add_argument("--side-eps", type=float, default=0.001, help="minimum side span [0.001]")
     parser.add_argument("--probe-eps", type=float, default=0.001, help="minimum separation between probes [0.001]")
     args = parser.parse_args()
 
-    if not 1 <= args.probes <= 16:
-        parser.error("--probes must be between 1 and 16")
+    if not 2 <= args.probes <= 16:
+        parser.error("--probes must be between 2 and 16")
     if not all(LB <= d <= UB for d in (args.center, args.lower, args.upper)):
         parser.error(f"distances must be in [{LB}, {UB}]")
     if args.lower > args.upper:
