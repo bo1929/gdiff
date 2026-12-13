@@ -601,21 +601,21 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
       vec<interval_t> bins_v;
       vec<interval_t> core_v;
       for (const interval_t& bins : merged_v) {
-        const interval_t core_bins = opts.core ? lane->core(bins, 0) : bins;
+        const interval_t core = opts.flanking ? bins : lane->core(bins, 0);
         // A core shorter than -l is not reportable.
-        if (opts.core && (core_bins.b - core_bins.a) < tau_eff) continue;
-        if (opts.core && std::find(core_v.begin(), core_v.end(), core_bins) != core_v.end()) continue;
+        if (!opts.flanking && (core.b - core.a) < tau_eff) continue;
+        if (!opts.flanking && std::find(core_v.begin(), core_v.end(), core) != core_v.end()) continue;
         bins_v.push_back(bins);
-        core_v.push_back(core_bins);
+        core_v.push_back(core);
       }
 
       for (size_t bi = 0; bi < core_v.size(); ++bi) {
-        const interval_t core_bins = core_v[bi];
-        const counts_t counts = lane->counts(core_bins);
+        const interval_t core = core_v[bi];
+        const counts_t counts = lane->counts(core);
         const double d = counts.v == 0 ? nanx() : llh.mle(counts.hist.data(), counts.u);
         detection_t di;
         di.bins = bins_v[bi];
-        di.core = core_bins;
+        di.core = core;
         di.side = s;
         di.rc = thr->rc;
         di.distance = thr->distance;
@@ -822,15 +822,15 @@ DetectSC::DetectSC(CLI::App& sc)
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
   sc.add_option("--probes", params.nprobes, "Automatic thresholds per side; lower is more stringent [6]")
     ->check(CLI::Range(static_cast<int>(min_probes), static_cast<int>(max_probes)));
-  sc.add_option("--thresholds", params.thresholds_v, "Explicit distance thresholds; 0 = exact matches, skips automatic grid")
+  sc.add_option("--thresholds", params.thresholds_v, "Explicit distance thresholds; 0 for exact matches, overrides --probes")
     ->expected(1, 64)
     ->check(CLI::Number);
   sc.add_option("--tail-prob", params.tail_prob, "Tail probability cutoff; 1 disables [0.05]");
-  sc.add_option("--sample-size", params.sample_size, "Maximum distances used for the tail fit [1000]")
+  sc.add_option("--sample-size", params.sample_size, "Sample size used for the tail fit [1000]")
     ->check(CLI::NonNegativeNumber);
   sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")
     ->check(CLI::NonNegativeNumber);
-  sc.add_flag("--core", params.core, "Collapse intervals onto their cores, without flanking regions [off]");
+  sc.add_flag("--flanking", params.flanking, "Report the merged interval with its flanks instead of the core [off]");
   sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();

@@ -307,11 +307,12 @@ void IntMap::select_intervals(ext_t& ext, uint64_t min_bins)
     ext.merge_intervals(opts.chisq, lane);
     const size_t first = candidates_v.size();
     for (const auto& bins : ext.get_intervals_v()) {
-      const interval_t core = opts.core ? ext.core(bins, lane) : bins;
-      if (opts.core && (core.b - core.a) < min_bins) continue;
+      const interval_t core = opts.flanking ? bins : ext.core(bins, lane);
+      // A core shorter than -l is not reportable.
+      if (!opts.flanking && (core.b - core.a) < min_bins) continue;
       candidates_v.push_back({bins, core, lane});
     }
-    if (opts.core) dedup_candidates(first);
+    if (!opts.flanking) dedup_candidates(first);
   }
 }
 
@@ -726,7 +727,7 @@ MapSC::MapSC(CLI::App& sc)
     ->check(CLI::NonNegativeNumber);
   sc.add_option("--chisq", params.chisq, "Chi-square threshold for merging overlapping intervals [33.00051]")
     ->check(CLI::NonNegativeNumber);
-  sc.add_flag("--core", params.core, "Collapse intervals onto their cores, without flanking regions [off]");
+  sc.add_flag("--flanking", params.flanking, "Report the merged interval with its flanks instead of the core [off]");
   sc.add_option("-o,--output,--output-path", output_path, "Write output to a file at <path> (use - for stdout) [stdout]");
   sc.callback([&]() {
     if (!validate_configuration()) exit_failure();

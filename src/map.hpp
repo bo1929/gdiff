@@ -22,9 +22,9 @@ struct map_opts
   uint64_t bin_shift = 3;
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
-  vec<double> levels_v;            // One to four tail probabilities pi (a lower and an upper threshold each).
-  vec<double> thresholds_v;        // Explicit distance thresholds; when non-empty overrides levels.
-  bool core = false; // Replace each merged interval with its core (largest derivative drop).
+  vec<double> levels_v;     // One to four tail probabilities (a lower and an upper threshold each).
+  vec<double> thresholds_v; // Explicit distance thresholds; when non-empty overrides levels.
+  bool flanking = false;    // Report the merged interval with its flanks instead of its core.
 };
 
 // `--levels` budgets the lanes: two thresholds per level, so at most rwidth / 2 levels fit the
@@ -162,8 +162,8 @@ public:
 private:
   struct candidate_t
   {
-    interval_t bins;
-    interval_t core;
+    interval_t bins; // the merged interval
+    interval_t core; // the reported interval: its core, or the merged interval under --flanking
     size_t lane;
   };
 

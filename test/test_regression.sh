@@ -5,7 +5,7 @@ set -euo pipefail
 #
 # Phase 1 pins `map` against the committed ground truth in gt/, comparing the complete row
 # (column header included) rather than a stable prefix:
-#   gt/*.enum.txt  -- expected per-lane enumeration output
+#   gt/*.enum.txt  -- expected per-lane enumeration output (--flanking, i.e. the merged intervals)
 # The golden phase passes fixed distance cutoffs through --thresholds, so the ground truth is
 # independent of the background detection; the --levels path is covered by the phase 4
 # invariants instead.
@@ -75,7 +75,7 @@ wait
 # -- Phase 1: per-lane enumeration ----------------------------------------------
 echo "=== Phase 1: enumeration regression ==="
 mkdir -p "$WORK/est"
-ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 10000"
+ENUM_OPTS="--thresholds 0.02 0.3 -l 9900 -b 1 --hdist-th 4 --chisq 10000 --flanking"
 while IFS=$'\t' read -r query ref; do
   "$GDIFF" map $ENUM_OPTS \
     "genomes/${query}.fna.gz" \
@@ -569,17 +569,17 @@ strip_comments "$WORK/wave_t2.tsv" > "$WORK/wave_t2.data"
 cmp -s "$WORK/wave_t1.data" "$WORK/wave_t2.data" || fail "detect wave changed output with thread count"
 echo "PASS: ref x contig wave determinism"
 
-# -- Phase 14: --core replaces each interval with its inner core ---------------
-# With --core a record must lie inside an untrimmed record of the same sequence and lane, and
-# trimming can only shorten or collapse calls, never add rows or change the schema.
-echo "=== Phase 14: --core trimming ==="
+# -- Phase 14: intervals are reported as their cores by default -----------------
+# Every row is the core of its merged interval, so it must lie inside the corresponding --flanking
+# row of the same sequence and lane; trimming can only shorten or collapse calls, never add rows.
+echo "=== Phase 14: core trimming ==="
 CORE_MAP_OPTS="-l 9900 --hdist-th 4 --sample-size 1000 --thresholds 0.02 0.3"
+"$GDIFF" map $CORE_MAP_OPTS --flanking "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+  > "$WORK/map_full.tsv" 2>/dev/null || fail "map --flanking failed"
 "$GDIFF" map $CORE_MAP_OPTS "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-  > "$WORK/map_full.tsv" 2>/dev/null || fail "map (no --core) failed"
-"$GDIFF" map $CORE_MAP_OPTS --core "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
-  > "$WORK/map_trim.tsv" 2>/dev/null || fail "map --core failed"
-has_records "$WORK/map_full.tsv" || fail "map (no --core) produced no records"
-has_records "$WORK/map_trim.tsv" || fail "map --core produced no records"
+  > "$WORK/map_trim.tsv" 2>/dev/null || fail "map (core) failed"
+has_records "$WORK/map_full.tsv" || fail "map --flanking produced no records"
+has_records "$WORK/map_trim.tsv" || fail "map (core) produced no records"
 
 if ! awk -F'\t' '
   FILENAME == ARGV[1] {
@@ -597,22 +597,22 @@ if ! awk -F'\t' '
   }
   END { exit bad ? 1 : 0 }
 ' "$WORK/map_full.tsv" "$WORK/map_trim.tsv"; then
-  fail "a map --core row is not inside an untrimmed row of the same sequence and lane"
+  fail "a map core row is not inside a --flanking row of the same sequence and lane"
 fi
 nfull="$(strip_comments "$WORK/map_full.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
 ntrim="$(strip_comments "$WORK/map_trim.tsv" | awk 'NR > 1' | wc -l | tr -d ' ')"
-[ "$ntrim" -le "$nfull" ] || fail "map --core reported more rows ($ntrim > $nfull)"
-echo "PASS: map --core"
+[ "$ntrim" -le "$nfull" ] || fail "map core reported more rows ($ntrim > $nfull)"
+echo "PASS: map core"
 
 # The same containment rule for detect interval rows; whole-sequence rows (threshold NA) pass
 # through untouched.
-"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 \
+"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 --flanking \
   "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_full.tsv" 2>/dev/null \
-  || fail "detect (no --core) failed"
-"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 --core \
+  || fail "detect --flanking failed"
+"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --thresholds 0.02 0.3 --tail-prob 1 \
   "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" > "$WORK/detect_trim.tsv" 2>/dev/null \
-  || fail "detect --core failed"
-has_records "$WORK/detect_trim.tsv" || fail "detect --core produced no records"
+  || fail "detect (core) failed"
+has_records "$WORK/detect_trim.tsv" || fail "detect (core) produced no records"
 
 if ! awk -F'\t' '
   FILENAME == ARGV[1] {
@@ -630,11 +630,11 @@ if ! awk -F'\t' '
   }
   END { exit bad ? 1 : 0 }
 ' "$WORK/detect_full.tsv" "$WORK/detect_trim.tsv"; then
-  fail "a detect --core row is not inside an untrimmed row of the same sequence and lane"
+  fail "a detect core row is not inside a --flanking row of the same sequence and lane"
 fi
 strip_comments "$WORK/detect_trim.tsv" | head -n 1 | grep -q "p_tail" ||
-  fail "detect --core changed the header"
-echo "PASS: detect --core"
+  fail "detect core changed the header"
+echo "PASS: detect core"
 
 # -- Summary -------------------------------------------------------------------
 echo ""

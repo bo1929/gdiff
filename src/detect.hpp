@@ -24,7 +24,7 @@ struct detect_opts
   uint64_t sample_size = 1000;
   uint32_t nprobes = 6;
   double tail_prob = 0.05;
-  bool core = false; // Replace each merged interval with its core (largest derivative drop).
+  bool flanking = false; // Report the merged interval with its flanks instead of its core.
   vec<double> thresholds_v;
 };
 
