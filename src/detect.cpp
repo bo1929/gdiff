@@ -25,7 +25,10 @@ namespace {
   constexpr uint64_t min_sample_size = 100;
   constexpr double exact_match_epsilon = 1e-12;
 
-  constexpr double probe_eps = 1e-5;
+  // A side is worth scanning only if its boundary leaves at least this much range.
+  constexpr double side_eps = 0.001;
+  // Probes closer than this to the previous one are the same threshold.
+  constexpr double probe_eps = 0.001;
 
   struct scan_agg_t
   {
@@ -152,44 +155,21 @@ namespace {
     return ext.get_intervals_v();
   }
 
-  double max_probe_stretch(uint32_t nprobes)
-  {
-    if (nprobes < 2) return 2.0;
-    const uint32_t r = std::max(nprobes, 4u);
-    const double denominator = static_cast<double>((uint64_t{1} << (r + 1)) - 1);
-    const double first = 1.0 / denominator;
-    const double last = static_cast<double>((uint64_t{1} << nprobes) - 1) / denominator;
-    return (1.0 - first) / (last - first);
-  }
-
-  vec<double> grid_fractions(uint32_t nprobes, double probe_stretch)
-  {
-    const uint32_t r = std::max(nprobes, 4u);
-    const double denominator = static_cast<double>((uint64_t{1} << (r + 1)) - 1);
-    vec<double> base_v;
-    base_v.reserve(nprobes);
-    for (uint32_t k = 1; k <= nprobes; ++k)
-      base_v.push_back(static_cast<double>((uint64_t{1} << k) - 1) / denominator);
-
-    const double first = base_v.front();
-    vec<double> fractions_v;
-    fractions_v.reserve(nprobes);
-    for (const double fraction : base_v)
-      fractions_v.push_back(first + (probe_stretch * (fraction - first)));
-    return fractions_v;
-  }
-
-  void
-  append_automatic(vec<probe_t>& thresholds_v, double boundary, double d_seq, bool rc, side s, const vec<double>& fractions_v)
+  // Automatic probes: evenly spaced in u = asin(sqrt(d)) between the side boundary and the sequence distance.
+  void append_automatic(vec<probe_t>& thresholds_v, double boundary, double d_seq, bool rc, side s, uint32_t nprobes)
   {
     if (!is_valid_distance(boundary) || !is_valid_distance(d_seq)) return;
-    if (std::abs(boundary - d_seq) <= probe_eps) return;
+    if (std::abs(boundary - d_seq) <= side_eps) return;
     if (s == side::high ? !(boundary > d_seq) : !(boundary < d_seq)) return;
 
+    const double u_boundary = std::asin(std::sqrt(boundary));
+    const double u_seq = std::asin(std::sqrt(d_seq));
     bool have_last = false;
     double last = nanx();
-    for (const double fraction : fractions_v) {
-      const double distance = boundary + ((d_seq - boundary) * fraction);
+    for (uint32_t j = 1; j <= nprobes; ++j) {
+      const double fraction = static_cast<double>(j) / static_cast<double>(nprobes + 1);
+      const double sin_u = std::sin(u_boundary + ((u_seq - u_boundary) * fraction));
+      const double distance = sin_u * sin_u;
       if (!is_valid_distance(distance)) continue;
       if (s == side::high ? !(distance > d_seq) : !(distance < d_seq)) continue;
       if (have_last && std::abs(distance - last) <= probe_eps) continue;
@@ -620,11 +600,10 @@ vec<probe_t> make_thresholds(const detect_opts& opts, double d_floor, double d_c
     return thresholds_v;
   }
 
-  const vec<double> fractions_v = grid_fractions(opts.nprobes, opts.probe_stretch);
-  append_automatic(thresholds_v, d_floor, d_fw, false, side::low, fractions_v);
-  if (high_fw) append_automatic(thresholds_v, d_ceiling, d_fw, false, side::high, fractions_v);
-  append_automatic(thresholds_v, d_floor, d_rc, true, side::low, fractions_v);
-  if (high_rc) append_automatic(thresholds_v, d_ceiling, d_rc, true, side::high, fractions_v);
+  append_automatic(thresholds_v, d_floor, d_fw, false, side::low, opts.nprobes);
+  if (high_fw) append_automatic(thresholds_v, d_ceiling, d_fw, false, side::high, opts.nprobes);
+  append_automatic(thresholds_v, d_floor, d_rc, true, side::low, opts.nprobes);
+  if (high_rc) append_automatic(thresholds_v, d_ceiling, d_rc, true, side::high, opts.nprobes);
   return thresholds_v;
 }
 
@@ -855,12 +834,6 @@ bool DetectSC::validate_configuration()
   require(params.hdist_th <= hdist_bound, "--hdist-th must be in [0, ", hdist_bound, "]; got ", params.hdist_th);
   require(
     params.nprobes >= 1 && params.nprobes <= max_probes, "--probes must be in [1, ", max_probes, "]; got ", params.nprobes);
-  const double max_stretch = max_probe_stretch(params.nprobes);
-  require(params.probe_stretch >= 1.0 && params.probe_stretch < max_stretch,
-          "--probe-stretch must be in [1, ",
-          max_stretch,
-          "); got ",
-          params.probe_stretch);
   if (!params.thresholds_v.empty()) {
     require(std::all_of(params.thresholds_v.begin(),
                         params.thresholds_v.end(),
@@ -903,8 +876,6 @@ DetectSC::DetectSC(CLI::App& sc)
   sc.add_option("--hdist-th", params.hdist_th, "Maximum Hamming distance for a k-mer to match [3]");
   sc.add_option("--probes", params.nprobes, "Automatic thresholds per side; lower is faster [4]")
     ->check(CLI::Range(1, static_cast<int>(max_probes)));
-  sc.add_option("--probe-stretch", params.probe_stretch, "Stretch automatic threshold gaps; 1 = base grid [1.25]")
-    ->check(CLI::PositiveNumber);
   sc.add_option("--thresholds", params.thresholds_v, "Explicit distance thresholds; 0 = exact matches, skips automatic grid")
     ->expected(1, 64)
     ->check(CLI::Number);

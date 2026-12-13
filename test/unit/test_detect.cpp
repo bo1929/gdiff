@@ -32,17 +32,21 @@ static query_scan_t make_scan(const LLH<double>& llh, uint64_t enmers, bool cano
 TEST_SUITE("detect thresholds")
 {
 
-  TEST_CASE("the automatic grid has one threshold per side and is nearest the boundary first")
+  TEST_CASE("the automatic grid is evenly spaced in asin(sqrt(d))")
   {
     detect_opts opts;
     opts.nprobes = 4;
-    opts.probe_stretch = 1.0;
     const double d_floor = 0.01;
     const double d_ceiling = 0.4;
     const double d_seq = 0.3;
     const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, d_seq, nanx());
 
-    const double fractions[] = {1.0 / 31.0, 3.0 / 31.0, 7.0 / 31.0, 15.0 / 31.0};
+    const auto at = [&](double boundary, uint32_t j) {
+      const double u_boundary = std::asin(std::sqrt(boundary));
+      const double u_seq = std::asin(std::sqrt(d_seq));
+      const double u = u_boundary + ((u_seq - u_boundary) * (static_cast<double>(j) / (opts.nprobes + 1.0)));
+      return std::sin(u) * std::sin(u);
+    };
     vec<double> low_v;
     vec<double> high_v;
     for (const probe_t& thr : thresholds_v) {
@@ -51,9 +55,9 @@ TEST_SUITE("detect thresholds")
     }
     REQUIRE(low_v.size() == 4);
     REQUIRE(high_v.size() == 4);
-    for (size_t i = 0; i < 4; ++i) {
-      CHECK(low_v[i] == doctest::Approx(d_floor + (d_seq - d_floor) * fractions[i]));
-      CHECK(high_v[i] == doctest::Approx(d_ceiling + (d_seq - d_ceiling) * fractions[i]));
+    for (uint32_t j = 1; j <= 4; ++j) {
+      CHECK(low_v[j - 1] == doctest::Approx(at(d_floor, j)));
+      CHECK(high_v[j - 1] == doctest::Approx(at(d_ceiling, j)));
     }
     CHECK(low_v.front() < low_v.back());
     CHECK(high_v.front() > high_v.back());
@@ -61,36 +65,10 @@ TEST_SUITE("detect thresholds")
     CHECK(high_v.back() > d_seq);
   }
 
-  TEST_CASE("the probe stretch pins the extreme fraction and scales the gaps")
-  {
-    detect_opts opts;
-    opts.nprobes = 4;
-    opts.probe_stretch = 1.5;
-    const double d_floor = 0.01;
-    const double d_ceiling = 0.4;
-    const double d_seq = 0.3;
-    const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, d_seq, nanx());
-
-    const double fractions[] = {1.0 / 31.0, 4.0 / 31.0, 10.0 / 31.0, 22.0 / 31.0};
-    vec<double> low_v;
-    vec<double> high_v;
-    for (const probe_t& thr : thresholds_v) {
-      CHECK_FALSE(thr.rc);
-      (thr.side == side::low ? low_v : high_v).push_back(thr.distance);
-    }
-    REQUIRE(low_v.size() == 4);
-    REQUIRE(high_v.size() == 4);
-    for (size_t i = 0; i < 4; ++i) {
-      CHECK(low_v[i] == doctest::Approx(d_floor + (d_seq - d_floor) * fractions[i]));
-      CHECK(high_v[i] == doctest::Approx(d_ceiling + (d_seq - d_ceiling) * fractions[i]));
-    }
-  }
-
   TEST_CASE("the worse strand gets low-side probes only")
   {
     detect_opts opts;
     opts.nprobes = 4;
-    opts.probe_stretch = 1.0;
     const vec<probe_t> thresholds_v = make_thresholds(opts, 0.01, 0.4, 0.2, 0.3);
 
     size_t fw_low = 0;
@@ -178,12 +156,12 @@ TEST_SUITE("detect thresholds")
     CHECK(near_ceiling_v.size() == 4);
   }
 
-  TEST_CASE("probe_eps drops degenerate sides and merges near-identical probes")
+  TEST_CASE("side_eps drops degenerate sides and probe_eps merges near-identical probes")
   {
     detect_opts opts;
     opts.nprobes = 4;
 
-    // A side whose boundary is within 1e-5 of d_seq has no range left.
+    // A side whose boundary is within side_eps of d_seq has no range left.
     const vec<probe_t> near_floor = make_thresholds(opts, 0.1, 0.4, 0.1 + 1e-6, nanx());
     size_t low = 0;
     for (const probe_t& thr : near_floor)
@@ -198,16 +176,17 @@ TEST_SUITE("detect thresholds")
     CHECK(high == 0);
     CHECK(near_ceiling.size() == 4); // the low side is unaffected
 
-    // A 2e-5 span leaves two low probes; a 1e-4 span keeps three.
+    // A span inside side_eps drops the side; 2e-3 collapses the low probes onto two; 6e-3
+    // keeps all four.
     const auto low_count = [&](double d_seq) {
       size_t n = 0;
       for (const probe_t& thr : make_thresholds(opts, 0.1, 0.4, d_seq, nanx()))
         if (thr.side == side::low) ++n;
       return n;
     };
-    CHECK(low_count(0.1 + 2e-5) == 2);
-    CHECK(low_count(0.1 + 1e-4) == 3);
-    CHECK(low_count(0.1 + 1e-3) == 4);
+    CHECK(low_count(0.1 + 5e-4) == 0);
+    CHECK(low_count(0.1 + 2e-3) == 2);
+    CHECK(low_count(0.1 + 6e-3) == 4);
   }
 
   TEST_CASE("explicit thresholds are assigned per strand")

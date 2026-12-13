@@ -22,7 +22,6 @@ struct detect_opts
   double chisq = 33.00051;
   uint64_t sample_size = 1000;
   uint32_t nprobes = 4;
-  double probe_stretch = 1.25;
   double tail_prob = 0.05;
   bool independent_levels = false;
   bool core = false; // Replace each merged interval with its core (largest derivative drop).
