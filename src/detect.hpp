@@ -28,7 +28,7 @@ struct detect_opts
   vec<double> thresholds_v;
 };
 
-enum class side
+enum class side_t
 {
   low,
   high
@@ -38,7 +38,7 @@ struct probe_t
 {
   double distance = nanx();
   bool rc = false;
-  side side = side::low;
+  side_t side = side_t::low;
   bool exact = false;
 };
 
@@ -48,7 +48,7 @@ struct detection_t
   char strand = '.';
   interval_t bins{0, 0};
   interval_t core{0, 0};
-  side side = side::low;
+  side_t side = side_t::low;
   bool rc = false;
   double distance = nanx();
   double d = nanx();

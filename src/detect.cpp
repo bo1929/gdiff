@@ -120,11 +120,11 @@ namespace {
   }
 
   // Automatic probes: evenly spaced in u = asin(sqrt(d)) between the side boundary and the sequence distance.
-  void append_automatic(vec<probe_t>& thresholds_v, double boundary, double d_seq, bool rc, side s, uint32_t nprobes)
+  void append_automatic(vec<probe_t>& thresholds_v, double boundary, double d_seq, bool rc, side_t s, uint32_t nprobes)
   {
     if (!is_valid_distance(boundary) || !is_valid_distance(d_seq)) return;
     if (std::abs(boundary - d_seq) <= side_eps) return;
-    if (s == side::high ? !(boundary > d_seq) : !(boundary < d_seq)) return;
+    if (s == side_t::high ? !(boundary > d_seq) : !(boundary < d_seq)) return;
 
     const double u_boundary = std::asin(std::sqrt(boundary));
     const double u_seq = std::asin(std::sqrt(d_seq));
@@ -135,7 +135,7 @@ namespace {
       const double sin_u = std::sin(u_boundary + ((u_seq - u_boundary) * fraction));
       const double distance = sin_u * sin_u;
       if (!is_valid_distance(distance)) continue;
-      if (s == side::high ? !(distance > d_seq) : !(distance < d_seq)) continue;
+      if (s == side_t::high ? !(distance > d_seq) : !(distance < d_seq)) continue;
       if (have_last && std::abs(distance - last) <= probe_eps) continue;
       thresholds_v.push_back({distance, rc, s});
       last = distance;
@@ -143,7 +143,7 @@ namespace {
     }
   }
 
-  const char* side_name(side s) { return s == side::low ? "low" : "high"; }
+  const char* side_name(side_t s) { return s == side_t::low ? "low" : "high"; }
 
   struct query_info_t
   {
@@ -320,9 +320,9 @@ namespace {
     const bmodel_t& model = di.rc ? model_rc : model_fw;
     double tail = nanx();
     if (is_valid_distance(di.d)) {
-      tail = model.tail(di.side == side::high, di.d);
+      tail = model.tail(di.side == side_t::high, di.d);
     } else if (model.ok) {
-      tail = di.side == side::high ? model.p1 : 1.0;
+      tail = di.side == side_t::high ? model.p1 : 1.0;
     }
 
     const double tail_for_filter = std::isfinite(tail) ? tail : 0.0;
@@ -487,8 +487,8 @@ vec<probe_t> make_thresholds(const detect_opts& opts, double d_floor, double d_c
         const bool exact = value == 0.0;
         const double distance = exact ? d_floor + exact_match_epsilon : value;
         if (!is_valid_distance(distance) || (distance == d_seq && !exact)) continue;
-        const side s = exact ? side::low : (is_high_side(distance, d_seq) ? side::high : side::low);
-        if (!allow_high && s == side::high) continue;
+        const side_t s = exact ? side_t::low : (is_high_side(distance, d_seq) ? side_t::high : side_t::low);
+        if (!allow_high && s == side_t::high) continue;
         thresholds_v.push_back({distance, rc, s, exact});
       }
     };
@@ -497,10 +497,10 @@ vec<probe_t> make_thresholds(const detect_opts& opts, double d_floor, double d_c
     return thresholds_v;
   }
 
-  append_automatic(thresholds_v, d_floor, d_fw, false, side::low, opts.nprobes);
-  if (high_fw) append_automatic(thresholds_v, d_ceiling, d_fw, false, side::high, opts.nprobes);
-  append_automatic(thresholds_v, d_floor, d_rc, true, side::low, opts.nprobes);
-  if (high_rc) append_automatic(thresholds_v, d_ceiling, d_rc, true, side::high, opts.nprobes);
+  append_automatic(thresholds_v, d_floor, d_fw, false, side_t::low, opts.nprobes);
+  if (high_fw) append_automatic(thresholds_v, d_ceiling, d_fw, false, side_t::high, opts.nprobes);
+  append_automatic(thresholds_v, d_floor, d_rc, true, side_t::low, opts.nprobes);
+  if (high_rc) append_automatic(thresholds_v, d_ceiling, d_rc, true, side_t::high, opts.nprobes);
   return thresholds_v;
 }
 
@@ -513,13 +513,13 @@ detect_intervals(query_scan_t& scan, const LLH<double>& llh, const detect_opts& 
   IntExt<double>* ext[2] = {&scan.fw, scan.rc ? &*scan.rc : nullptr};
   const double d_seq[2] = {scan.d_fw, scan.d_rc};
 
-  for (const side s : {side::low, side::high}) {
+  for (const side_t s : {side_t::low, side_t::high}) {
     vec<const probe_t*> probes_v;
     for (const probe_t& thr : thresholds_v)
       if (thr.side == s) probes_v.push_back(&thr);
 
     std::sort(probes_v.begin(), probes_v.end(), [&](const probe_t* a, const probe_t* b) {
-      if (a->distance != b->distance) return s == side::low ? a->distance < b->distance : a->distance > b->distance;
+      if (a->distance != b->distance) return s == side_t::low ? a->distance < b->distance : a->distance > b->distance;
       return a->rc < b->rc;
     });
 
