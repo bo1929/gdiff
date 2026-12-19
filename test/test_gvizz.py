@@ -136,6 +136,9 @@ class TableTests(unittest.TestCase):
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter('error', UserWarning)
+                # pyparsing marks its deprecations as UserWarning; matplotlib 3.10 still
+                # triggers those while drawing mathtext labels such as $\hat{D}$.
+                warnings.filterwarnings('ignore', category=DeprecationWarning)
                 fig.canvas.draw()
         finally:
             plt.close(fig)
