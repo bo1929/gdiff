@@ -7,6 +7,7 @@
 #include "llh.hpp"
 #include "sketch.hpp"
 #include "test_util.hpp"
+#include "utils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -66,6 +67,16 @@ namespace {
     }
     const std::string& str(size_t r, const std::string& name) const { return rows[r][static_cast<size_t>(col(name))]; }
   };
+
+  // Trace prints C/S with the same 5-digit precision as the rest of gdiff, so a reconstructed
+  // derivative has to be rounded the same way before it is compared with the table.
+  double as_printed(double value)
+  {
+    std::ostringstream os;
+    set_output_precision(os);
+    os << value;
+    return std::stod(os.str());
+  }
 
   table_t parse_table(const std::string& text)
   {
@@ -303,8 +314,8 @@ TEST_CASE("derivative columns end at the whole-sequence derivative" * doctest::s
     // C is oriented so that a candidate interval is a drop: the sign flips above d_seq.
     const double expected_c = lane > d_seq ? -f : f;
     CHECK(std::abs(expected_c) > 100.0);
-    CHECK(t.num(last, "C" + label) == doctest::Approx(expected_c).epsilon(1e-5));
-    CHECK(t.num(last, "S" + label) == doctest::Approx(s).epsilon(1e-5));
+    CHECK(t.num(last, "C" + label) == doctest::Approx(as_printed(expected_c)));
+    CHECK(t.num(last, "S" + label) == doctest::Approx(as_printed(s)));
   }
 }
 
