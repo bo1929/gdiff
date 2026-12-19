@@ -93,9 +93,3 @@ Use `-l` to set the minimum interval length.
 Outliers are based on thresholds, which are determined using `--probes` (automatic placement, the default) or `--thresholds` (explicit distance cutoffs, one per value).
 Use `--tail-prob` to filter rows by the fitted tail probability; a lower cutoff keeps only stronger outliers. Each interval is trimmed to its core (where the first derivative drops the most) unless `--flanking` is given.
 
-## Benchmarking
-
-- [Benchmarking tree reconstruction accuracy on EvANI datasets using NJ*](https://github.com/bo1929/EvANI-gdiff-benchmarking)
-- [Analysis of SAGs from GORG-Tropics and DIGS simulations](https://github.com/bo1929/GORG-gdiff-analysis)
-- [*Heliconius* hybridization analysis](https://github.com/bo1929/heliconius-gdiff-analysis)
-- [ZOMBI2 Benchmarking](https://github.com/bo1929/hgt-gdiff-benchmarking)
