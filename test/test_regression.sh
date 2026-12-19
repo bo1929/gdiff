@@ -285,6 +285,7 @@ done
 if grep -qE '^[[:blank:]]{20,}[^[:blank:]]' "$WORK/help.txt" "$WORK"/help-*.txt; then
   fail "help contains a wrapped description"
 fi
+echo "PASS: CLI inputs and output paths"
 
 # -- Phase 8: detect -----------------------------------------------------------
 echo "=== Phase 8: detect ==="
@@ -327,6 +328,39 @@ if ! strip_comments "$WORK/detect.tsv" | awk -F'\t' '
   }
   END { exit bad ? 1 : 0 }'; then
   fail "a detect record carried an unexpected threshold, side, coordinate, or tail"
+fi
+
+# The default path places automatic probes on both sides and applies --tail-prob 0.05.
+"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 --tail-prob 1 \
+  "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+  > "$WORK/detect_probes.tsv" 2>/dev/null || fail "detect with default --probes failed"
+has_records "$WORK/detect_probes.tsv" || fail "detect with default --probes produced no records"
+[ "$(strip_comments "$WORK/detect_probes.tsv" | head -n 1)" = \
+  "$(printf 'seq\tstart\tend\tL\treference\tthreshold\tside\td\td_seq\tp_tail')" ] ||
+  fail "detect default-probe header changed"
+strip_comments "$WORK/detect_probes.tsv" | awk -F'\t' 'NR>1 && $7=="low" { found=1 } END { exit found ? 0 : 1 }' ||
+  fail "detect with default --probes reported no low-side rows"
+strip_comments "$WORK/detect_probes.tsv" | awk -F'\t' 'NR>1 && $7=="high" { found=1 } END { exit found ? 0 : 1 }' ||
+  fail "detect with default --probes reported no high-side rows"
+
+"$GDIFF" detect -l 500 --hdist-th 4 --sample-size 100 \
+  "genomes/${first_query}.fna.gz" "$WORK/sketches/${first_ref}.gs" \
+  > "$WORK/detect_default_tail.tsv" 2>/dev/null || fail "detect with the default --tail-prob failed"
+if ! strip_comments "$WORK/detect_default_tail.tsv" | awk -F'\t' '
+  NR == 1 { next }
+  $10 != "NA" && ($10 + 0 < 0 || $10 + 0 > 0.05) { bad = 1 }
+  END { exit bad ? 1 : 0 }'; then
+  fail "detect default --tail-prob kept a row above 0.05"
+fi
+n_all="$(strip_comments "$WORK/detect_probes.tsv" | awk 'NR>1' | wc -l | tr -d ' ')"
+n_cut="$(strip_comments "$WORK/detect_default_tail.tsv" | awk 'NR>1' | wc -l | tr -d ' ')"
+[ "$n_cut" -le "$n_all" ] || fail "default --tail-prob reported more rows than --tail-prob 1"
+
+if "$GDIFF" detect --tail-prob 0 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
+  fail "detect accepted --tail-prob 0"
+fi
+if "$GDIFF" detect --thresholds 0.2 0.2 -l 500 "$refused_query" "$refused_ref" >/dev/null 2>&1; then
+  fail "detect accepted duplicate --thresholds"
 fi
 
 echo "PASS: detect"
@@ -382,6 +416,14 @@ if ! awk -F'\t' '
   END { exit bad ? 1 : 0 }
 ' "$WORK/detect_full.tsv" "$WORK/detect_trim.tsv"; then
   fail "a detect core row is not inside a --flanking row of the same sequence and lane"
+fi
+n_core="$(strip_comments "$WORK/detect_trim.tsv" | awk 'NR>1' | wc -l | tr -d ' ')"
+n_flank="$(strip_comments "$WORK/detect_full.tsv" | awk 'NR>1' | wc -l | tr -d ' ')"
+[ "$n_core" -le "$n_flank" ] || fail "core trimming added detect rows"
+# Default -b 3 rounds -l 500 up to 504 k-mers, so a reported core spans at least that many bases
+# once the k-mer window is converted to coordinates.
+if ! strip_comments "$WORK/detect_trim.tsv" | awk -F'\t' 'NR>1 && ($3 - $2 + 1) < 504 { bad=1 } END { exit bad ? 1 : 0 }'; then
+  fail "a detect core was shorter than the rounded -l window"
 fi
 strip_comments "$WORK/detect_trim.tsv" | head -n 1 | grep -q "p_tail" ||
   fail "detect core changed the header"

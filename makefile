@@ -176,7 +176,7 @@ $(TBDIR)/%.o: $(TDIR)/%.cpp | $(TBDIR)
 $(TEST_BIN): $(TOBJECTS) $(LIB_OBJECTS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
-test-unit: $(TEST_BIN)
+test-unit: $(PROGRAM) $(TEST_BIN)
 	@echo "Running unit tests..."
 	./$(TEST_BIN) --duration
 

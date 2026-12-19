@@ -51,7 +51,7 @@ TEST_SUITE("detect thresholds")
     vec<double> high_v;
     for (const probe_t& thr : thresholds_v) {
       CHECK_FALSE(thr.rc);
-      (thr.side == side::low ? low_v : high_v).push_back(thr.distance);
+      (thr.side == side_t::low ? low_v : high_v).push_back(thr.distance);
     }
     REQUIRE(low_v.size() == 4);
     REQUIRE(high_v.size() == 4);
@@ -77,9 +77,9 @@ TEST_SUITE("detect thresholds")
     size_t rc_high = 0;
     for (const probe_t& thr : thresholds_v) {
       if (thr.rc) {
-        (thr.side == side::low ? rc_low : rc_high) += 1;
+        (thr.side == side_t::low ? rc_low : rc_high) += 1;
       } else {
-        (thr.side == side::low ? fw_low : fw_high) += 1;
+        (thr.side == side_t::low ? fw_low : fw_high) += 1;
       }
     }
     CHECK(fw_low == 4);
@@ -99,7 +99,7 @@ TEST_SUITE("detect thresholds")
     REQUIRE(thresholds_v.size() == 1);
     CHECK(thresholds_v[0].distance > d_floor);
     CHECK(thresholds_v[0].distance < d_floor + 1e-9);
-    CHECK(thresholds_v[0].side == side::low);
+    CHECK(thresholds_v[0].side == side_t::low);
     CHECK(thresholds_v[0].exact);
     CHECK_FALSE(thresholds_v[0].rc);
   }
@@ -113,7 +113,7 @@ TEST_SUITE("detect thresholds")
     size_t fw_high = 0;
     size_t rc_high = 0;
     for (const probe_t& thr : thresholds_v) {
-      if (thr.side != side::high) continue;
+      if (thr.side != side_t::high) continue;
       if (thr.rc) {
         ++rc_high;
       } else {
@@ -124,17 +124,26 @@ TEST_SUITE("detect thresholds")
     CHECK(rc_high == 0);
   }
 
-  TEST_CASE("fewer than four probes keep a prefix of the four-point grid")
+  TEST_CASE("nprobes sets how many automatic thresholds each side gets")
   {
     detect_opts opts;
     opts.nprobes = 2;
-    const vec<probe_t> thresholds_v = make_thresholds(opts, 0.01, 0.4, 0.3, nanx());
+    const vec<probe_t> two_v = make_thresholds(opts, 0.01, 0.4, 0.3, nanx());
     size_t low = 0;
     size_t high = 0;
-    for (const probe_t& thr : thresholds_v)
-      ++(thr.side == side::low ? low : high);
+    for (const probe_t& thr : two_v)
+      ++(thr.side == side_t::low ? low : high);
     CHECK(low == 2);
     CHECK(high == 2);
+
+    opts.nprobes = 6;
+    const vec<probe_t> six_v = make_thresholds(opts, 0.01, 0.4, 0.3, nanx());
+    low = 0;
+    high = 0;
+    for (const probe_t& thr : six_v)
+      ++(thr.side == side_t::low ? low : high);
+    CHECK(low == 6);
+    CHECK(high == 6);
   }
 
   TEST_CASE("a side whose boundary is on the wrong side of d_seq is absent")
@@ -144,14 +153,14 @@ TEST_SUITE("detect thresholds")
     const vec<probe_t> near_floor_v = make_thresholds(opts, 0.01, 0.4, 0.005, nanx());
     size_t low = 0;
     for (const probe_t& thr : near_floor_v)
-      if (thr.side == side::low) ++low;
+      if (thr.side == side_t::low) ++low;
     CHECK(low == 0);
     CHECK(near_floor_v.size() == 4);
 
     const vec<probe_t> near_ceiling_v = make_thresholds(opts, 0.01, 0.4, 0.45, nanx());
     size_t high = 0;
     for (const probe_t& thr : near_ceiling_v)
-      if (thr.side == side::high) ++high;
+      if (thr.side == side_t::high) ++high;
     CHECK(high == 0);
     CHECK(near_ceiling_v.size() == 4);
   }
@@ -165,14 +174,14 @@ TEST_SUITE("detect thresholds")
     const vec<probe_t> near_floor = make_thresholds(opts, 0.1, 0.4, 0.1 + 1e-6, nanx());
     size_t low = 0;
     for (const probe_t& thr : near_floor)
-      if (thr.side == side::low) ++low;
+      if (thr.side == side_t::low) ++low;
     CHECK(low == 0);
     CHECK(near_floor.size() == 4); // the high side is unaffected
 
     const vec<probe_t> near_ceiling = make_thresholds(opts, 0.1, 0.4, 0.4 - 1e-6, nanx());
     size_t high = 0;
     for (const probe_t& thr : near_ceiling)
-      if (thr.side == side::high) ++high;
+      if (thr.side == side_t::high) ++high;
     CHECK(high == 0);
     CHECK(near_ceiling.size() == 4); // the low side is unaffected
 
@@ -181,7 +190,7 @@ TEST_SUITE("detect thresholds")
     const auto low_count = [&](double d_seq) {
       size_t n = 0;
       for (const probe_t& thr : make_thresholds(opts, 0.1, 0.4, d_seq, nanx()))
-        if (thr.side == side::low) ++n;
+        if (thr.side == side_t::low) ++n;
       return n;
     };
     CHECK(low_count(0.1 + 5e-4) == 0);
@@ -197,10 +206,10 @@ TEST_SUITE("detect thresholds")
     REQUIRE(thresholds_v.size() == 2);
     CHECK(thresholds_v[0].rc);
     CHECK(thresholds_v[0].distance == doctest::Approx(0.1));
-    CHECK(thresholds_v[0].side == side::low);
+    CHECK(thresholds_v[0].side == side_t::low);
     CHECK(thresholds_v[1].rc);
     CHECK(thresholds_v[1].distance == doctest::Approx(0.3));
-    CHECK(thresholds_v[1].side == side::high);
+    CHECK(thresholds_v[1].side == side_t::high);
 
     detect_opts equal_opts;
     equal_opts.thresholds_v = {0.2};
@@ -239,6 +248,39 @@ TEST_SUITE("detect intervals")
       const vec<detection_t> one_v = detect_intervals(scan, llh, opts, {thr});
       for (const detection_t& d : one_v)
         CHECK(contains(d));
+    }
+  }
+
+  TEST_CASE("default reporting keeps cores of at least -l inside their merged intervals")
+  {
+    const LLH<double> llh(27, 11, 0.5, 3, 0.1);
+    const double d_floor = min_estimable_distance(llh, 4);
+    const double d_ceiling = max_estimable_distance(llh, 4);
+    detect_opts opts;
+    opts.tau = 4;
+    opts.bin_shift = 0;
+    opts.nprobes = 4;
+
+    query_scan_t scan = make_scan(llh, 60, true, 5);
+    const vec<probe_t> thresholds_v = make_thresholds(opts, d_floor, d_ceiling, scan.d_fw, nanx());
+    const uint64_t tau_eff = ceil_bins(opts.tau, opts.bin_shift);
+
+    opts.flanking = false;
+    const vec<detection_t> core_v = detect_intervals(scan, llh, opts, thresholds_v);
+    opts.flanking = true;
+    const vec<detection_t> flank_v = detect_intervals(scan, llh, opts, thresholds_v);
+    REQUIRE_FALSE(core_v.empty());
+    REQUIRE_FALSE(flank_v.empty());
+    CHECK(core_v.size() <= flank_v.size());
+
+    for (const detection_t& d : core_v) {
+      CHECK(d.core.a >= d.bins.a);
+      CHECK(d.core.b <= d.bins.b);
+      CHECK(d.core.b - d.core.a >= tau_eff);
+    }
+    for (const detection_t& d : flank_v) {
+      CHECK(d.core == d.bins);
+      CHECK(d.core.b - d.core.a >= tau_eff);
     }
   }
 
@@ -374,6 +416,98 @@ TEST_SUITE("detect CLI")
     CHECK(rc_rows == rows);
     CHECK(closer_rows == rows);
     CHECK(high_rows > 0);
+  }
+
+  TEST_CASE("default probes report both sides and honour the tail cutoff" * doctest::skip(!gdiff_cli_available()))
+  {
+    std::mt19937_64 rng(83);
+    const char bases[] = "ACGT";
+    const auto random_sequence = [&](size_t n) {
+      std::string s;
+      s.reserve(n);
+      for (size_t i = 0; i < n; ++i)
+        s += bases[rng() & 3];
+      return s;
+    };
+    const std::string reference = random_sequence(40000);
+    std::string query = reference;
+    query.replace(12000, 3000, random_sequence(3000));
+
+    const auto ref_fa = write_sequence("detect_probe_ref", reference);
+    const auto query_fa = write_sequence("detect_probe_query", query);
+    const auto sketch = test_util::path("detect_probe_ref.gs");
+    const std::string sketch_cmd = "./gdiff sketch -k 21 -w 21 -h 9 --frac 1.0 -l 0 " + ref_fa.string() + " -o " +
+                                   sketch.string() + " >/dev/null 2>&1";
+    REQUIRE(std::system(sketch_cmd.c_str()) == 0);
+
+    const auto parse_rows = [](const std::filesystem::path& path) {
+      std::ifstream in(path);
+      std::string line;
+      std::vector<std::vector<std::string>> rows;
+      bool header_seen = false;
+      while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (!header_seen) {
+          header_seen = true;
+          continue;
+        }
+        std::vector<std::string> fields_v;
+        size_t b = 0;
+        while (b <= line.size()) {
+          const size_t tab = line.find('\t', b);
+          fields_v.push_back(line.substr(b, tab == std::string::npos ? std::string::npos : tab - b));
+          if (tab == std::string::npos) break;
+          b = tab + 1;
+        }
+        rows.push_back(std::move(fields_v));
+      }
+      return rows;
+    };
+
+    const auto all_path = test_util::path("detect_probe_all.tsv");
+    const std::string all_cmd = "./gdiff detect -l 500 --hdist-th 3 --sample-size 100 --tail-prob 1 " +
+                                query_fa.string() + " " + sketch.string() + " > " + all_path.string() + " 2>/dev/null";
+    REQUIRE(std::system(all_cmd.c_str()) == 0);
+    const auto all_rows = parse_rows(all_path);
+    REQUIRE_FALSE(all_rows.empty());
+
+    size_t low_rows = 0;
+    size_t high_rows = 0;
+    for (const auto& fields_v : all_rows) {
+      REQUIRE(fields_v.size() == 10);
+      CHECK((fields_v[6] == "low" || fields_v[6] == "high"));
+      const double threshold = std::stod(fields_v[5]);
+      CHECK(threshold > 0.0);
+      CHECK(threshold < 0.5);
+      if (fields_v[6] == "low")
+        ++low_rows;
+      else
+        ++high_rows;
+    }
+    CHECK(low_rows > 0);
+    CHECK(high_rows > 0);
+
+    const auto filtered_path = test_util::path("detect_probe_default.tsv");
+    const std::string filtered_cmd = "./gdiff detect -l 500 --hdist-th 3 --sample-size 100 " + query_fa.string() + " " +
+                                     sketch.string() + " > " + filtered_path.string() + " 2>/dev/null";
+    REQUIRE(std::system(filtered_cmd.c_str()) == 0);
+    const auto filtered_rows = parse_rows(filtered_path);
+    CHECK(filtered_rows.size() <= all_rows.size());
+    for (const auto& fields_v : filtered_rows) {
+      REQUIRE(fields_v.size() == 10);
+      if (fields_v[9] == "NA") continue;
+      CHECK(std::stod(fields_v[9]) <= 0.05);
+    }
+
+    CHECK(std::system(("./gdiff detect --probes 1 -l 500 " + query_fa.string() + " " + sketch.string() +
+                       " >/dev/null 2>&1")
+                        .c_str()) != 0);
+    CHECK(std::system(("./gdiff detect --tail-prob 0 -l 500 " + query_fa.string() + " " + sketch.string() +
+                       " >/dev/null 2>&1")
+                        .c_str()) != 0);
+    CHECK(std::system(("./gdiff detect --thresholds 0.2 0.2 -l 500 " + query_fa.string() + " " + sketch.string() +
+                       " >/dev/null 2>&1")
+                        .c_str()) != 0);
   }
 
 } // TEST_SUITE
