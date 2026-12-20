@@ -1,6 +1,8 @@
 // Container write/read round-trip for buckets and both window representations.
 #include "doctest/doctest.h"
 #include "buckets.hpp"
+#include "distance.hpp"
+#include "random.hpp"
 #include "utils.hpp"
 #include "sketch.hpp"
 #include "test_util.hpp"
@@ -79,7 +81,8 @@ namespace {
     const size_t at = report.find(label);
     if (at == std::string::npos) return {};
     size_t b = at + label.size();
-    while (b < report.size() && report[b] == ' ') ++b;
+    while (b < report.size() && report[b] == ' ')
+      ++b;
     const size_t e = report.find('\n', b);
     return report.substr(b, e == std::string::npos ? std::string::npos : e - b);
   }
@@ -87,7 +90,8 @@ namespace {
   size_t count_of(const std::string& hay, const std::string& needle)
   {
     size_t n = 0;
-    for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + needle.size())) ++n;
+    for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + needle.size()))
+      ++n;
     return n;
   }
 
@@ -259,22 +263,19 @@ TEST_SUITE("container")
     std::filesystem::remove(skc_b);
   }
 
-  TEST_CASE("every record of a multi-record container is independently addressable" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("every record of a multi-record container is independently addressable" * doctest::skip(!gdiff_available()))
   {
     const auto fa1 = test_util::write_fasta("cont_multi1", 120000, 2);
     const auto fa2 = test_util::write_fasta("cont_multi2", 90000, 3);
     const auto fa3 = test_util::write_fasta("cont_multi3", 60000, 4);
-    const auto skc =
-      run_sketch("cont_multi", "-i " + fa1.string() + " -i " + fa2.string() + " -i " + fa3.string());
+    const auto skc = run_sketch("cont_multi", "-i " + fa1.string() + " -i " + fa2.string() + " -i " + fa3.string());
     REQUIRE_FALSE(skc.empty());
 
     const Container sf(skc);
     REQUIRE(sf.size() == 3);
 
     // Records are indexed in input order, each at its own offset.
-    const std::vector<std::string> expect{
-      fa1.filename().string(), fa2.filename().string(), fa3.filename().string()};
+    const std::vector<std::string> expect{fa1.filename().string(), fa2.filename().string(), fa3.filename().string()};
     const std::vector<uint64_t> expect_bp{120000, 90000, 60000};
     std::set<uint64_t> offsets;
     for (uint32_t r = 0; r < sf.size(); ++r) {
@@ -406,8 +407,7 @@ TEST_SUITE("container")
     std::filesystem::remove(sa);
   }
 
-  TEST_CASE("is_container_file accepts containers and rejects anything else" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("is_container_file accepts containers and rejects anything else" * doctest::skip(!gdiff_available()))
   {
     const auto fa = test_util::write_fasta("cont_probe", 60000, 10);
     const auto skc = run_sketch("cont_probe", "-i " + fa.string());
@@ -457,8 +457,7 @@ TEST_SUITE("Buckets")
   TEST_CASE("range resolves owned entries and reports empty buckets")
   {
     const uint32_t nrows = 256;
-    vec<uint64_t> keys_v{
-      pack_key(0, 100), pack_key(0, 50), pack_key(3, 200), pack_key(255, 7), pack_key(3, 200)};
+    vec<uint64_t> keys_v{pack_key(0, 100), pack_key(0, 50), pack_key(3, 200), pack_key(255, 7), pack_key(3, 200)};
     Buckets b;
     b.build(nrows, std::move(keys_v));
 
@@ -485,7 +484,7 @@ TEST_SUITE("Buckets")
 
     CHECK_FALSE(b.range(1, beg, end));
     CHECK_FALSE(b.range(254, beg, end));
-    CHECK_FALSE(b.range(nrows, beg, end));      // out of range
+    CHECK_FALSE(b.range(nrows, beg, end)); // out of range
     CHECK_FALSE(b.range(nrows + 1000, beg, end));
 
     CHECK(b.is_nonempty(0));
@@ -523,12 +522,12 @@ TEST_SUITE("Buckets")
       REQUIRE(ha == hb);
       if (!ha) continue;
       REQUIRE((a2 - a1) == (b2 - b1));
-      for (; a1 < a2; ++a1, ++b1) CHECK(*a1 == *b1);
+      for (; a1 < a2; ++a1, ++b1)
+        CHECK(*a1 == *b1);
     }
 
     // skip() must land where view() did.
-    CHECK(Buckets::skip(bytes.data(), bytes.data() + bytes.size()) ==
-          bytes.data() + bytes.size());
+    CHECK(Buckets::skip(bytes.data(), bytes.data() + bytes.size()) == bytes.data() + bytes.size());
   }
 
   TEST_CASE("an empty table answers every probe with false")
@@ -556,6 +555,107 @@ TEST_SUITE("Buckets")
     const enc_t *beg = nullptr, *end = nullptr;
     REQUIRE(dst.range(5, beg, end));
     CHECK(end - beg == 2);
+  }
+
+} // TEST_SUITE
+
+namespace {
+
+  Buckets random_buckets(uint32_t nrows, uint64_t nkeys, uint32_t npos, uint64_t rng_seed)
+  {
+    std::mt19937_64 rng(rng_seed);
+    const uint64_t mask = (uint64_t(1) << npos) - 1;
+    vec<uint64_t> keys_v;
+    keys_v.reserve(nkeys);
+    for (uint64_t i = 0; i < nkeys; ++i) {
+      const enc_t enc = static_cast<enc_t>((rng() & mask) | ((rng() & mask) << 16));
+      keys_v.push_back(pack_key(static_cast<uint32_t>(rng() % nrows), enc));
+    }
+    Buckets b;
+    b.build(nrows, std::move(keys_v));
+    return b;
+  }
+
+  vec<uint64_t> all_pairs_counts(const Buckets& b, uint32_t max_hd)
+  {
+    vec<uint64_t> counts(max_hd + 2, 0);
+    for (uint32_t bix = 0; bix < b.get_nrows(); ++bix) {
+      const enc_t *beg = nullptr, *end = nullptr;
+      if (!b.range(bix, beg, end)) continue;
+      const size_t m = static_cast<size_t>(end - beg);
+      for (size_t i = 0; i < m; ++i) {
+        uint32_t best = max_hd + 1;
+        for (size_t j = 0; j < m; ++j)
+          if (i != j) best = std::min(best, popcount_lr32(beg[i] ^ beg[j]));
+        ++counts[best];
+      }
+    }
+    return counts;
+  }
+
+  uint64_t total(const vec<uint64_t>& counts)
+  {
+    uint64_t t = 0;
+    for (uint64_t c : counts)
+      t += c;
+    return t;
+  }
+
+} // namespace
+
+TEST_SUITE("Spurious survey")
+{
+
+  TEST_CASE("a survey within budget matches the all-pairs histogram")
+  {
+    const Buckets b = random_buckets(64, 3000, 8, 7);
+    REQUIRE(b.get_nkmers() < spurious_call_budget);
+
+    const vec<uint64_t> exact = all_pairs_counts(b, hdist_bound);
+    CHECK(compute_spurious_counts(b, hdist_bound) == exact);
+    CHECK(compute_spurious_counts(b, hdist_bound, b.get_nkmers()) == exact);
+    CHECK(total(exact) == b.get_nkmers());
+    // The overflow slot is not the only one populated.
+    CHECK(exact[hdist_bound + 1] < b.get_nkmers());
+
+    CHECK(total(compute_spurious_counts(b, hdist_bound, 0)) == 0);
+  }
+
+  TEST_CASE("an over-budget survey samples about budget entries and keeps the fractions")
+  {
+    const Buckets b = random_buckets(256, 200000, 10, 11);
+    const uint64_t budget = 2000;
+    REQUIRE(b.get_nkmers() > 50 * budget);
+
+    const vec<uint64_t> exact = all_pairs_counts(b, hdist_bound);
+    const vec<uint64_t> sampled = compute_spurious_counts(b, hdist_bound, budget);
+    REQUIRE(sampled.size() == exact.size());
+
+    const double n = static_cast<double>(total(sampled));
+    CHECK(n > 0.75 * static_cast<double>(budget));
+    CHECK(n < 1.25 * static_cast<double>(budget));
+
+    const double n_exact = static_cast<double>(total(exact));
+    for (size_t x = 0; x < exact.size(); ++x) {
+      const double f_exact = static_cast<double>(exact[x]) / n_exact;
+      const double f_sampled = static_cast<double>(sampled[x]) / n;
+      CHECK(std::abs(f_sampled - f_exact) < 0.07);
+    }
+  }
+
+  TEST_CASE("the subsample is fixed by --seed")
+  {
+    const Buckets b = random_buckets(256, 200000, 10, 13);
+    const uint32_t saved = seed;
+    seed = 5;
+    const vec<uint64_t> a = compute_spurious_counts(b, hdist_bound, 2000);
+    const vec<uint64_t> a_again = compute_spurious_counts(b, hdist_bound, 2000);
+    seed = 6;
+    const vec<uint64_t> c = compute_spurious_counts(b, hdist_bound, 2000);
+    seed = saved;
+
+    CHECK(a == a_again);
+    CHECK(a != c);
   }
 
 } // TEST_SUITE
@@ -589,8 +689,7 @@ TEST_CASE("-l 0 stores a buckets-only sketch that detect accepts" * doctest::ski
 TEST_SUITE("merge and info")
 {
 
-  TEST_CASE("merge concatenates sketches in input order and keeps the configuration" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("merge concatenates sketches in input order and keeps the configuration" * doctest::skip(!gdiff_available()))
   {
     const auto fa_a = test_util::write_fasta("mg_a", 60000, 41);
     const auto fa_b = test_util::write_fasta("mg_b", 60000, 42);
@@ -622,8 +721,7 @@ TEST_SUITE("merge and info")
     CHECK_FALSE(run_dist(merged.string()).empty());
   }
 
-  TEST_CASE("merge accepts one container and keeps repeats as separate sketches" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("merge accepts one container and keeps repeats as separate sketches" * doctest::skip(!gdiff_available()))
   {
     const auto fa = test_util::write_fasta("mg_one", 60000, 43);
     const auto skc = run_sketch("mg_one", "-i " + fa.string());
@@ -682,8 +780,7 @@ TEST_SUITE("merge and info")
     CHECK(report.find(fa_b.filename().string()) != std::string::npos);
   }
 
-  TEST_CASE("info reports a buckets-only container as having no windows" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("info reports a buckets-only container as having no windows" * doctest::skip(!gdiff_available()))
   {
     const auto fa = test_util::write_fasta("info_bonly", 60000, 47);
     const auto skc = run_sketch("info_bonly", "-i " + fa.string() + " -l 0");
@@ -737,8 +834,7 @@ TEST_SUITE("CLI surface")
     CHECK(ca.open(0).get_buckets().get_nkmers() == cb.open(0).get_buckets().get_nkmers());
   }
 
-  TEST_CASE("windows are sampled across every contig, not just the first" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("windows are sampled across every contig, not just the first" * doctest::skip(!gdiff_available()))
   {
     // 1000, 2000 and 3000 bp contigs carry 479, 1479 and 2479 eligible 500-mer starts: far more
     // than the 200 requested, so the sample must be spread over all three sequences. A plan cursor
@@ -797,8 +893,7 @@ TEST_SUITE("CLI surface")
     CHECK(nhalf < nall);
   }
 
-  TEST_CASE("sketch --input-list reads optional name and path columns" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("sketch --input-list reads optional name and path columns" * doctest::skip(!gdiff_available()))
   {
     const auto fa = test_util::write_fasta("il_src", 60000, 53);
     const auto list = test_util::path("il_list.txt");
@@ -811,8 +906,7 @@ TEST_SUITE("CLI surface")
     CHECK(c.open(0).get_rname() == "custom_name"); // the name column wins over the file name
   }
 
-  TEST_CASE("dist --list-a and --list-b select the same sets as positionals" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("dist --list-a and --list-b select the same sets as positionals" * doctest::skip(!gdiff_available()))
   {
     const auto fa_a = test_util::write_fasta("dl_a", 120000, 54);
     const auto fa_b = test_util::write_fasta("dl_b", 120000, 55);
@@ -856,8 +950,7 @@ TEST_SUITE("CLI surface")
     CHECK(test_util::strip_comments(test_util::read_file(out)) == run_dist(skc_a.string() + " " + skc_b.string()));
   }
 
-  TEST_CASE("every output is headed by the invocation and version lines" *
-            doctest::skip(!gdiff_available()))
+  TEST_CASE("every output is headed by the invocation and version lines" * doctest::skip(!gdiff_available()))
   {
     const auto fa_a = test_util::write_fasta("pv_a", 120000, 58);
     const auto fa_b = test_util::write_fasta("pv_b", 120000, 59);

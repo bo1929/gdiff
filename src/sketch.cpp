@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <numeric>
 #include <sstream>
 
@@ -149,29 +150,40 @@ namespace {
     write_array(os, pool.win_ix_v.data(), n);
   }
 
-  vec<uint64_t> compute_spurious_counts(const Buckets& buckets, uint32_t max_hd)
+  uint64_t mix64(uint64_t x) noexcept
   {
-    vec<uint64_t> counts(max_hd + 2, 0);
-    for (uint32_t bix = 0; bix < buckets.get_nrows(); ++bix) {
-      const enc_t* beg = nullptr;
-      const enc_t* end = nullptr;
-      if (!buckets.range(bix, beg, end)) continue;
-      const size_t m = static_cast<size_t>(end - beg);
-      for (size_t i = 0; i < m; ++i) {
-        uint32_t best = max_hd + 1;
-        for (size_t j = 0; j < m; ++j) {
-          if (i == j) continue;
-          const uint32_t d = popcount_lr32(beg[i] ^ beg[j]);
-          if (d < best) best = d;
-        }
-        if (best <= max_hd)
-          ++counts[best];
-        else
-          ++counts[max_hd + 1];
-      }
-    }
-    return counts;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ull;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return x;
   }
+}
+
+vec<uint64_t> compute_spurious_counts(const Buckets& buckets, uint32_t max_hd, uint64_t budget)
+{
+  vec<uint64_t> counts(max_hd + 2, 0);
+  const uint32_t nrows = buckets.get_nrows();
+  const uint64_t nkmers = buckets.get_nkmers();
+
+  const double sel = nkmers > budget ? std::ldexp(static_cast<double>(budget) / static_cast<double>(nkmers), 64) : 0.0;
+  const bool is_all = nkmers <= budget || sel >= 0x1p64;
+  const uint64_t thr = is_all ? 0 : static_cast<uint64_t>(sel);
+  const uint64_t salt = mix64(0x9e3779b97f4a7c15ull + seed);
+
+  for (uint32_t bix = 0; bix < nrows; ++bix) {
+    const enc_t* beg = nullptr;
+    const enc_t* end = nullptr;
+    if (!buckets.range(bix, beg, end)) continue;
+    const size_t m = static_cast<size_t>(end - beg);
+    for (size_t i = 0; i < m; ++i) {
+      if (!is_all && mix64(pack_key(bix, beg[i]) ^ salt) >= thr) continue;
+      const uint32_t best = std::min(bucket_hdist_min(beg, beg + i, beg[i]), bucket_hdist_min(beg + i + 1, end, beg[i]));
+      ++counts[std::min(best, max_hd + 1)];
+    }
+  }
+  return counts;
 }
 
 Sketch::Sketch(const sketch_config_t& cfg, str rname, Buckets&& buckets, double card, double rho, vec<uint64_t> spurious_v)

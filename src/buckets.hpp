@@ -1,9 +1,11 @@
 #ifndef _BUCKETS_HPP
 #define _BUCKETS_HPP
 
+#include "enc.hpp"
 #include "msg.hpp"
 #include "serialize.hpp"
 #include "types.hpp"
+#include <limits>
 #include <ostream>
 #include <utility>
 
@@ -15,6 +17,16 @@ inline uint64_t pack_key(uint32_t bix, enc_t enc) noexcept
 inline uint32_t key_bix(uint64_t key) noexcept { return static_cast<uint32_t>(key >> 32); }
 
 inline enc_t key_enc(uint64_t key) noexcept { return static_cast<enc_t>(key & 0xffffffffull); }
+
+inline uint32_t bucket_hdist_min(const enc_t* ix1, const enc_t* ix2, const enc_t enc)
+{
+  uint32_t hdist_min = std::numeric_limits<uint32_t>::max();
+  for (; ix1 < ix2; ++ix1) {
+    const uint32_t hdist = popcount_lr32((*ix1) ^ enc);
+    hdist_min = hdist < hdist_min ? hdist : hdist_min;
+  }
+  return hdist_min;
+}
 
 class Buckets
 {

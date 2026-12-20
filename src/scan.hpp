@@ -7,16 +7,6 @@
 #include <cstdint>
 #include <limits>
 
-inline uint32_t bucket_hdist_min(const enc_t* ix1, const enc_t* ix2, const enc_t enc)
-{
-  uint32_t hdist_min = std::numeric_limits<uint32_t>::max();
-  for (; ix1 < ix2; ++ix1) {
-    const uint32_t hdist = popcount_lr32((*ix1) ^ enc);
-    hdist_min = hdist < hdist_min ? hdist : hdist_min;
-  }
-  return hdist_min;
-}
-
 // Scalar LLH for one reference/threshold pair; derivatives are not needed.
 inline LLH<double> make_llhf(const Sketch& sketch, uint32_t hdist_th, vec<double> spurious_f_v = {})
 {

@@ -131,4 +131,8 @@ private:
 
 Sketch build_sketch(const str& input_path, const sketch_config_t& cfg, str rname, bool compute_spurious = true);
 
+inline constexpr uint64_t spurious_call_budget = 100000;
+
+vec<uint64_t> compute_spurious_counts(const Buckets& buckets, uint32_t max_hd, uint64_t budget = spurious_call_budget);
+
 #endif
