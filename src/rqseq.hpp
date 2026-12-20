@@ -121,11 +121,14 @@ public:
   void clear();
   bool is_empty();
   const vec<qseq_t>& get_batch_v() const { return batch_v; }
+  [[nodiscard]] uint64_t get_offset() const;
+  [[nodiscard]] uint64_t get_nbytes() const { return nbytes; }
 
 private:
   gzFile gfile;
   kseq_t* kseq;
   bool is_url;
+  uint64_t nbytes = 0;
   vec<qseq_t> batch_v;
   uint64_t rbatch_size = 512;
   uint64_t bpmax_batch;

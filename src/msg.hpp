@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -18,18 +19,39 @@ extern bool verbose;
 
 inline bool stderr_is_tty() noexcept { return isatty(STDERR_FILENO) != 0; }
 
-// Set while a progress line is on screen, i.e. between progress_continue() and progress_done().
-inline bool& progress_line_open() noexcept
+// Serializes stderr between messages and progress bars redrawn from another thread.
+inline std::mutex& stderr_mutex() noexcept
 {
-  static bool open = false;
-  return open;
+  static std::mutex mtx;
+  return mtx;
+}
+
+// What occupies the current stderr line: a progress_continue() counter or a ProgressBar.
+enum class progress_line_t : uint8_t
+{
+  none,
+  counter,
+  bar
+};
+
+inline progress_line_t& progress_line() noexcept
+{
+  static progress_line_t state = progress_line_t::none;
+  return state;
+}
+
+// Requires stderr_mutex(). A counter line is kept; a bar is erased and redraws below the message.
+inline void close_progress_line_locked()
+{
+  if (progress_line() == progress_line_t::counter) std::cerr << '\n';
+  if (progress_line() == progress_line_t::bar) std::cerr << "\r\033[K";
+  progress_line() = progress_line_t::none;
 }
 
 inline void close_progress_line()
 {
-  if (!progress_line_open()) return;
-  std::cerr << '\n';
-  progress_line_open() = false;
+  const std::lock_guard<std::mutex> lock(stderr_mutex());
+  close_progress_line_locked();
 }
 
 // Progress line "<label> <done>/<total>..."; silent unless stderr is a TTY or --verbose.
@@ -37,9 +59,10 @@ inline void progress_continue(const std::string& label, uint64_t done, uint64_t 
 {
   const bool interactive = stderr_is_tty();
   if (!interactive && !verbose) return;
+  const std::lock_guard<std::mutex> lock(stderr_mutex());
   if (interactive) std::cerr << '\r';
   std::cerr << label << ' ' << done << '/' << total << (interactive ? "..." : "...\n") << std::flush;
-  if (interactive) progress_line_open() = true;
+  if (interactive) progress_line() = progress_line_t::counter;
 }
 
 // Finish a progress line; pairs with progress_continue().
@@ -59,8 +82,10 @@ inline std::string concat_msg(Args&&... args)
 template<typename... Args>
 inline void error_msg(Args&&... args)
 {
-  close_progress_line();
-  std::cerr << "[ERROR] " << concat_msg(std::forward<Args>(args)...) << std::endl;
+  const std::string msg = concat_msg(std::forward<Args>(args)...);
+  const std::lock_guard<std::mutex> lock(stderr_mutex());
+  close_progress_line_locked();
+  std::cerr << "[ERROR] " << msg << std::endl;
 }
 
 // Unrecoverable error; `main` reports it and exits. Safe to throw on worker threads.
@@ -81,15 +106,19 @@ struct fatal_error : std::runtime_error
 template<typename... Args>
 inline void warn_msg(Args&&... args)
 {
-  close_progress_line();
-  std::cerr << "[WARNING] " << concat_msg(std::forward<Args>(args)...) << std::endl;
+  const std::string msg = concat_msg(std::forward<Args>(args)...);
+  const std::lock_guard<std::mutex> lock(stderr_mutex());
+  close_progress_line_locked();
+  std::cerr << "[WARNING] " << msg << std::endl;
 }
 
 template<typename... Args>
 inline void info_msg(Args&&... args)
 {
-  close_progress_line();
-  std::cerr << concat_msg(std::forward<Args>(args)...) << '\n';
+  const std::string msg = concat_msg(std::forward<Args>(args)...);
+  const std::lock_guard<std::mutex> lock(stderr_mutex());
+  close_progress_line_locked();
+  std::cerr << msg << '\n';
 }
 
 template<typename... Args>

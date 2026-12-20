@@ -2,6 +2,7 @@
 
 #include "bgamma.hpp"
 #include "msg.hpp"
+#include "progress.hpp"
 #include "qpack.hpp"
 #include "random.hpp"
 #include "rqseq.hpp"
@@ -443,7 +444,11 @@ scan_query(const Sketch& sketch, const LLH<double>& llh, const char* seq, uint64
   return scan;
 }
 
-query_scan_t scan_query_packed(const Sketch& sketch, const LLH<double>& llh, const packed_seq_t& p, const detect_opts& opts)
+query_scan_t scan_query_packed(const Sketch& sketch,
+                               const LLH<double>& llh,
+                               const packed_seq_t& p,
+                               const detect_opts& opts,
+                               ProgressBar* progress)
 {
   const uint64_t nbins = ceil_bins(p.enmers, opts.bin_shift);
   query_scan_t scan(llh, nbins, sketch.is_canonical(), p.enmers);
@@ -467,6 +472,7 @@ query_scan_t scan_query_packed(const Sketch& sketch, const LLH<double>& llh, con
     } else {
       scan_mers_range<false>(ctx, buf.data(), 0, j1 - j0, agg);
     }
+    if (progress) progress->add(j1 - j0);
   }
   scan.finalize();
   return scan;
@@ -585,6 +591,7 @@ void DetectSC::detect()
   uint64_t nskip = 0;
   {
     QSeq qs(query_path);
+    ProgressBar reading("Reading query", qs.get_nbytes(), "bytes");
     bool is_contd = true;
     while (is_contd) {
       qs.clear();
@@ -604,6 +611,7 @@ void DetectSC::detect()
         queries_v.push_back({query.qid, query.seq.size(), *enmers.enmers});
         phases_v.push_back(phase_pick(phase_rng));
       }
+      reading.set(qs.get_offset());
     }
   }
 
@@ -631,6 +639,11 @@ void DetectSC::detect()
     meta.value(qid).value(reason);
   }
 
+  uint64_t total_enmers = 0;
+  for (const packed_seq_t& p : packed_v)
+    total_enmers += p.enmers;
+  ProgressBar scanning("Scanning", total_enmers * file.size(), "k-mers");
+
   uint64_t ndetection = 0;
   for (uint32_t r0 = 0; r0 < file.size(); r0 += batch_size) {
     const uint32_t r1 = std::min<uint32_t>(file.size(), r0 + batch_size);
@@ -654,9 +667,11 @@ void DetectSC::detect()
         if (ascii_query) {
           vec<char> ascii(p.len);
           decode_range(p, 0, p.len, ascii.data());
-          return scan_query(ref.sketch, ref.llh, ascii.data(), p.enmers, params);
+          query_scan_t s = scan_query(ref.sketch, ref.llh, ascii.data(), p.enmers, params);
+          scanning.add(p.enmers);
+          return s;
         }
-        return scan_query_packed(ref.sketch, ref.llh, p, params);
+        return scan_query_packed(ref.sketch, ref.llh, p, params, &scanning);
       }();
 
       contig_result_t& result = results_v[task];
@@ -687,6 +702,7 @@ void DetectSC::detect()
       file.advise(e.buckets_offset, e.buckets_len, MADV_DONTNEED);
     }
   }
+  scanning.finish();
 
   if (nskip > 0) info_msg("Skipped ", nskip, " query sequence(s) unsuitable for -l ", params.tau);
   info_msg("Reported ", ndetection, " interval(s)");

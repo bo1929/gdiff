@@ -127,6 +127,15 @@ QSeq::QSeq(const str& input, uint64_t bpmax_batch)
     error_exit("Cannot open input file: " + input_path.string());
   }
   kseq = kseq_init(gfile);
+  std::error_code ec;
+  const uintmax_t size = std::filesystem::file_size(input_path, ec);
+  if (!ec) nbytes = static_cast<uint64_t>(size);
+}
+
+uint64_t QSeq::get_offset() const
+{
+  const z_off_t off = gzoffset(gfile);
+  return off > 0 ? static_cast<uint64_t>(off) : 0;
 }
 
 QSeq::~QSeq()
