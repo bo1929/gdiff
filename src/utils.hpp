@@ -16,7 +16,7 @@
 #include <type_traits>
 #include <vector>
 
-inline constexpr const char* gdiff_version = "v0.10.1-rc";
+inline constexpr const char* gdiff_version = "v0.10.3";
 inline constexpr int output_precision = 5;
 
 inline str invocation;
